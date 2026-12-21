@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import importlib.util
 import json
 import os
@@ -50,7 +51,12 @@ PERSISTENT_VC_NAME = "╰-₊˚ʚ-♡"
 
 UTC_PLUS_7 = timezone(timedelta(hours=7))
 
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
+# Only what the bot uses. Status and typing updates are frequent in big servers, so they are left out
+intents = discord.Intents.default()
+intents.members = True
+intents.message_content = True
+intents.typing = False
+bot = commands.Bot(command_prefix="!", intents=intents, max_messages=None)  # Old messages are never looked up
 
 
 # ---------- Shared helpers ----------
@@ -606,8 +612,7 @@ empty_since = {}  # VC ID -> when cleanup first saw it empty
 async def on_voice_state_update(member, before, after):
     if after.channel:
         empty_since.pop(str(after.channel.id), None)  # Someone joined, restart the countdown
-    if before.channel and before.channel != after.channel:
-        await check_music_channel(member.guild)
+    check_music_channel(member.guild, kicked=member == member.guild.me and not after.channel)
 
 
 @tasks.loop(minutes=1)
@@ -1146,7 +1151,7 @@ async def stocksell(ctx, *, order: str = ""):
 MUSIC_SITES = ("youtube.com", "youtu.be", "soundcloud.com")  # Only these links are opened
 MAX_QUEUE = 50
 MUSIC_IDLE = 180  # Seconds to wait for another song before leaving
-MUSIC_ALONE = 60  # Seconds to stay after everyone else has left
+MUSIC_ALONE = 15  # Seconds to stay when nobody is listening, because everyone left or is deafened
 STREAM_MAX_AGE = 3600  # Livestream links expire, so ones that waited longer are looked up again
 MAX_SONG_LENGTH = 3 * 3600  # Longest song to download, in seconds
 MUSIC_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache")  # Downloaded songs
@@ -1154,7 +1159,8 @@ MUSIC_CACHE_LIMIT = 2 * 1024 ** 3  # 2 GB. Past this, the songs played longest a
 MUSIC_CACHE_MAX_AGE = 3 * 3600  # Seconds between clearing all downloaded songs
 MUSIC_CACHE_MAX_SONGS = 100  # Having more songs than this also clears them
 YTDL_OPTIONS = {
-    "format": "bestaudio[abr<=160]/bestaudio/best",  # Discord doesn't sound better above this
+    # Good Opus audio can be sent to Discord untouched. SoundCloud's Opus is low quality, so its AAC is better
+    "format": "bestaudio[acodec=opus][abr>=70]/bestaudio[acodec!=opus]/bestaudio/best",
     "noplaylist": True,
     "playlist_items": "1",
     "quiet": True,
@@ -1392,6 +1398,7 @@ class MusicPlayer:
         self.added = asyncio.Event()
         self.task = None
         self.prefetch_task = None
+        self.alone_task = None
 
     @property
     def voice(self):
@@ -1470,17 +1477,32 @@ class MusicPlayer:
             except ValueError:
                 pass  # Reported when its turn comes
 
+    def has_listeners(self):
+        """Whether anyone in the channel can hear the music. Deafened people can't."""
+        return any(
+            not member.bot and member.voice and not member.voice.self_deaf and not member.voice.deaf
+            for member in self.voice.channel.members
+        )
+
     async def open_source(self):
         """Prepare the current song's audio."""
         track = self.current
+        # Songs that must be converted get the channel's bitrate, but never less than 128 kbps
+        bitrate = min(max(self.voice.channel.bitrate // 1000, 128), 256)
         if not track.live:
-            return discord.FFmpegOpusAudio(await get_song_file(track), options="-vn")
+            path = await get_song_file(track)
+            codec, _ = await discord.FFmpegOpusAudio.probe(path)
+            # Opus is what Discord uses, so it is passed on as is: no quality loss and hardly any CPU
+            return discord.FFmpegOpusAudio(
+                path, codec="copy" if codec == "opus" else None, bitrate=bitrate, options="-vn"
+            )
 
         # Livestreams never end, so they are streamed instead of downloaded
         if time.monotonic() - track.fetched > STREAM_MAX_AGE:
             track = self.current = await fetch_track(track.url, track.requester)
         return discord.FFmpegOpusAudio(
             track.info["url"],
+            bitrate=bitrate,
             before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
             options="-vn"
         )
@@ -1627,17 +1649,26 @@ def listening_problem(interaction):
     return None
 
 
-async def check_music_channel(guild):
-    """Stop the music if the bot was disconnected or everyone else left."""
+def check_music_channel(guild, kicked=False):
+    """Start a countdown to leave when nobody is listening, and stop it when someone is again."""
     player = music_players.get(guild.id)
-    if not player:
+    if not player or player.closed:
         return
-    if not player.voice or all(member.bot for member in player.voice.channel.members):
-        await asyncio.sleep(MUSIC_ALONE if player.voice else 5)  # They may come back, or I may be reconnecting
-        if not player.voice:
-            await player.close("I was disconnected from the voice channel.")
-        elif all(member.bot for member in player.voice.channel.members):
-            await player.close("Everyone left, so I stopped the music.")
+    if player.voice and not kicked and player.has_listeners():
+        if player.alone_task:
+            player.alone_task.cancel()
+            player.alone_task = None
+    elif not player.alone_task:
+        player.alone_task = asyncio.create_task(leave_if_alone(player, 5 if kicked or not player.voice else MUSIC_ALONE))
+
+
+async def leave_if_alone(player, delay):
+    await asyncio.sleep(delay)  # Someone may come back, or I may be reconnecting
+    player.alone_task = None
+    if not player.voice:
+        await player.close("I was disconnected from the voice channel.")
+    elif not player.has_listeners():
+        await player.close("Nobody was listening, so I stopped the music.")
 
 
 @bot.tree.command(name="play", description="Play a song in your voice channel 🎶")
@@ -1678,6 +1709,7 @@ async def play(interaction: discord.Interaction, song: app_commands.Range[str, 1
                 await channel.connect(timeout=20, self_deaf=True)
                 player = music_players[guild.id] = MusicPlayer(guild, interaction.channel)
                 player.task = asyncio.create_task(player.run())
+                check_music_channel(guild)  # They may have left or be deafened already
             position = len(player.queue) + 1 if player.current or player.queue else 0
             player.add(track)
     except ValueError as e:
@@ -1759,6 +1791,8 @@ async def setup_hook():  # Runs once, unlike on_ready, which runs again after re
         except commands.ExtensionError as error:  # The bot works fine without it
             traceback.print_exception(error)
     music_cache_task.start()
+    if not missing_music_parts():
+        threading.Thread(target=importlib.import_module, args=("yt_dlp",), daemon=True).start()  # Faster first /play
     await bot.tree.sync()
     print("✅ Slash commands synced")
 
