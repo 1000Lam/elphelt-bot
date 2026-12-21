@@ -1,5 +1,4 @@
 """XP from chatting and voice, /rank, /levels and /salary."""
-import sqlite3
 import time
 from datetime import datetime, timedelta
 
@@ -8,9 +7,9 @@ from discord import app_commands
 from discord.ext import tasks
 
 from core import UTC_PLUS_7, bot, can_hear, fmt, progress_bar, ranking_lines, send_error, user_embed
+from database import db, transaction
 from features.economy import get_balance, update_balance
 
-LEVELS_FILE = "levels.db"
 MESSAGE_XP = 15  # First message after a break
 MESSAGE_XP_BONUS = 2  # Added each time you keep chatting
 MESSAGE_XP_MAX = 25
@@ -21,16 +20,6 @@ SALARY_BASE = 500
 SALARY_PER_LEVEL = 100
 SALARY_FULL_XP = 300  # Daily XP for the full salary
 
-# XP changes too often for JSON
-levels_db = sqlite3.connect(LEVELS_FILE)
-levels_db.execute("PRAGMA journal_mode = WAL")
-levels_db.execute("PRAGMA synchronous = NORMAL")
-with levels_db:
-    levels_db.execute("CREATE TABLE IF NOT EXISTS levels (user_id INTEGER PRIMARY KEY, xp INTEGER NOT NULL)")
-    levels_db.execute(
-        "CREATE TABLE IF NOT EXISTS activity (user_id INTEGER, day TEXT, xp INTEGER NOT NULL, "
-        "claimed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))"
-    )
 chat_activity = {}  # User ID -> (time, XP) of their last message that earned XP
 
 
@@ -54,13 +43,13 @@ def level_progress(xp):
 
 
 def get_xp(user_id):
-    row = levels_db.execute("SELECT xp FROM levels WHERE user_id = ?", (user_id,)).fetchone()
+    row = db.execute("SELECT xp FROM levels WHERE user_id = ?", (user_id,)).fetchone()
     return row[0] if row else 0
 
 
 def get_activity(user_id, day):
     """(XP earned that day, whether its salary was claimed)."""
-    row = levels_db.execute(
+    row = db.execute(
         "SELECT xp, claimed FROM activity WHERE user_id = ? AND day = ?", (user_id, day)
     ).fetchone()
     return (row[0], bool(row[1])) if row else (0, False)
@@ -70,14 +59,14 @@ def add_xp(user_ids, amount):
     """Give XP. Returns {user ID: new level} for level-ups."""
     level_ups = {}
     day = activity_day()
-    with levels_db:
+    with transaction():
         for user_id in user_ids:
             old_xp = get_xp(user_id)
-            levels_db.execute(
+            db.execute(
                 "INSERT INTO levels VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET xp = xp + excluded.xp",
                 (user_id, amount)
             )
-            levels_db.execute(
+            db.execute(
                 "INSERT INTO activity (user_id, day, xp) VALUES (?, ?, ?) "
                 "ON CONFLICT (user_id, day) DO UPDATE SET xp = xp + excluded.xp",
                 (user_id, day, amount)
@@ -150,13 +139,13 @@ async def voice_xp_task():
             for user_id, level in add_xp(members, VOICE_XP).items():
                 await announce_level_up(channel, members[user_id], level)
 
-    with levels_db:  # Old days are no longer claimable
-        levels_db.execute("DELETE FROM activity WHERE day < ?", (activity_day(7),))
+    with transaction():  # Old days are no longer claimable
+        db.execute("DELETE FROM activity WHERE day < ?", (activity_day(7),))
 
 
 def level_ranking(guild):
     """(member, XP) for this server, highest first."""
-    rows = levels_db.execute("SELECT user_id, xp FROM levels ORDER BY xp DESC, user_id")
+    rows = db.execute("SELECT user_id, xp FROM levels ORDER BY xp DESC, user_id")
     return [(member, xp) for user_id, xp in rows if (member := guild.get_member(user_id))]
 
 
@@ -234,8 +223,8 @@ async def salary(interaction: discord.Interaction):
         return
 
     pay = salary_for(level, day_xp)
-    with levels_db:  # Undone if paying fails
-        levels_db.execute("UPDATE activity SET claimed = 1 WHERE user_id = ? AND day = ?", (user_id, yesterday))
+    with transaction():  # Undone if paying fails
+        db.execute("UPDATE activity SET claimed = 1 WHERE user_id = ? AND day = ?", (user_id, yesterday))
         update_balance(user_id, coins=pay)
 
     embed = user_embed(

@@ -7,12 +7,10 @@ from dataclasses import dataclass
 import discord
 from discord.ext import tasks
 
-from core import bot, error_embed, fmt, load_json, report_error, save_json, user_embed
+from core import bot, error_embed, fmt, report_error, user_embed
+from database import db, load_data, save_data, transaction
 from features.economy import get_balance, update_balance
 
-STOCKS_FILE = "stock_prices.json"
-PORTFOLIO_FILE = "portfolio.json"
-STOCK_COSTS_FILE = "stock_costs.json"  # What each user paid
 STOCK_PANEL_TIMEOUT = 30  # Seconds without a click before a panel closes
 STOCK_TRADE_TIMEOUT = 120  # Seconds to type an amount
 STOCK_HISTORY = 10  # Bars in the graph
@@ -28,7 +26,7 @@ DEFAULT_STOCKS = {  # Name -> normal price
 
 
 def load_stock_prices():
-    stock_prices = load_json(STOCKS_FILE)
+    stock_prices = load_data("stock_prices", {})
     for stock, price in DEFAULT_STOCKS.items():
         stock_prices.setdefault(stock, {"price": price, "previous_price": price})
     return stock_prices
@@ -51,7 +49,7 @@ def update_stock_prices():
         data.pop("trend", None)  # From the old price system
         data.pop("previous_change", None)
 
-    save_json(STOCKS_FILE, stock_prices)
+    save_data("stock_prices", stock_prices)
 
 
 @tasks.loop(minutes=1)
@@ -87,11 +85,20 @@ def price_trend(data):
 
 def get_holding(user, stock):
     """(shares owned, their cost or None if unknown)."""
-    user_id = str(user.id)
-    return (
-        load_json(PORTFOLIO_FILE).get(user_id, {}).get(stock, 0),
-        load_json(STOCK_COSTS_FILE).get(user_id, {}).get(stock),
-    )
+    row = db.execute("SELECT amount, cost FROM shares WHERE user_id = ? AND stock = ?", (user.id, stock)).fetchone()
+    return tuple(row) if row else (0, None)
+
+
+def save_holding(user, stock, amount, cost):
+    with transaction():
+        if amount:
+            db.execute(
+                "INSERT INTO shares VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (user_id, stock) DO UPDATE SET amount = excluded.amount, cost = excluded.cost",
+                (user.id, stock, amount, cost)
+            )
+        else:
+            db.execute("DELETE FROM shares WHERE user_id = ? AND stock = ?", (user.id, stock))
 
 
 def next_change_text():
@@ -151,15 +158,14 @@ def build_stock_embed(user, stock, notice=None):
 
 def build_portfolio_embed(user):
     stock_prices = load_stock_prices()
-    portfolio = load_json(PORTFOLIO_FILE).get(str(user.id), {})
-    costs = load_json(STOCK_COSTS_FILE).get(str(user.id), {})
+    shares = db.execute("SELECT stock, amount, cost FROM shares WHERE user_id = ? ORDER BY rowid", (user.id,))
     embed = user_embed(user, "💼 Your stocks", color=discord.Color.gold())
     total = 0
-    for stock, amount in portfolio.items():
+    for stock, amount, cost in shares.fetchall():
         if stock in stock_prices:
             price = stock_prices[stock]["price"]
             total += amount * price
-            embed.add_field(name=stock, value=holding_text(amount, price, costs.get(stock)), inline=False)
+            embed.add_field(name=stock, value=holding_text(amount, price, cost), inline=False)
     if not embed.fields:
         embed.description = "You don't own any stocks yet. Pick one from the menu to buy it."
     embed.add_field(name="📈 Total value", value=f"🪙 {fmt(total)}", inline=True)
@@ -210,26 +216,20 @@ class Trade:
 
 def buy_stock(user, stock, amount_text):
     """Buy at the current price. ValueErrors are shown to the user."""
-    user_id = str(user.id)
-    price = load_stock_prices()[stock]["price"]
-    amount = parse_stock_amount(amount_text, get_balance(user_id)[0] // price)
-    total_cost = price * amount
-    if not update_balance(user_id, -total_cost):
-        raise ValueError(
-            f"{fmt(amount)} × {stock} costs 🪙 {fmt(total_cost)}, but you only have 🪙 {fmt(get_balance(user_id)[0])}."
-        )
+    with transaction():
+        coins = get_balance(user.id)[0]
+        price = load_stock_prices()[stock]["price"]
+        amount = parse_stock_amount(amount_text, coins // price)
+        total_cost = price * amount
+        if not update_balance(user.id, -total_cost):
+            raise ValueError(f"{fmt(amount)} × {stock} costs 🪙 {fmt(total_cost)}, but you only have 🪙 {fmt(coins)}.")
 
-    portfolios = load_json(PORTFOLIO_FILE)
-    portfolio = portfolios.setdefault(user_id, {})
-    owned = portfolio.get(stock, 0)
-    portfolio[stock] = owned + amount
-    save_json(PORTFOLIO_FILE, portfolios)
-
-    all_costs = load_json(STOCK_COSTS_FILE)
-    costs = all_costs.setdefault(user_id, {})
-    if not owned or stock in costs:  # Otherwise the older cost is unknown
-        costs[stock] = (costs[stock] if owned else 0) + total_cost
-        save_json(STOCK_COSTS_FILE, all_costs)
+        owned, cost = get_holding(user, stock)
+        if not owned:
+            cost = total_cost
+        elif cost is not None:  # Otherwise the older cost is unknown
+            cost += total_cost
+        save_holding(user, stock, owned + amount, cost)
 
     print(f"{user} bought {amount} of {stock} for {total_cost} coins.")
     return Trade(stock, amount, price, -total_cost, owned + amount)
@@ -237,32 +237,21 @@ def buy_stock(user, stock, amount_text):
 
 def sell_stock(user, stock, amount_text):
     """Sell at the current price. ValueErrors are shown to the user."""
-    user_id = str(user.id)
-    portfolios = load_json(PORTFOLIO_FILE)
-    portfolio = portfolios.setdefault(user_id, {})
-    owned = portfolio.get(stock, 0)
-    amount = parse_stock_amount(amount_text, owned)
-    if owned < amount:
-        raise ValueError(f"You only own {fmt(owned)} of {stock}.")
+    with transaction():
+        owned, cost = get_holding(user, stock)
+        amount = parse_stock_amount(amount_text, owned)
+        if owned < amount:
+            raise ValueError(f"You only own {fmt(owned)} of {stock}.")
 
-    price = load_stock_prices()[stock]["price"]
-    total_earnings = price * amount
-    portfolio[stock] = owned - amount
-    if not portfolio[stock]:
-        del portfolio[stock]
-    save_json(PORTFOLIO_FILE, portfolios)
-    update_balance(user_id, total_earnings)
-
-    profit = None
-    all_costs = load_json(STOCK_COSTS_FILE)
-    costs = all_costs.get(user_id, {})
-    if stock in costs:
-        sold_cost = costs[stock] * amount // owned  # Average cost
-        profit = total_earnings - sold_cost
-        costs[stock] -= sold_cost
-        if amount == owned:
-            del costs[stock]
-        save_json(STOCK_COSTS_FILE, all_costs)
+        price = load_stock_prices()[stock]["price"]
+        total_earnings = price * amount
+        profit = None
+        if cost is not None:
+            sold_cost = cost * amount // owned  # Average cost
+            profit = total_earnings - sold_cost
+            cost -= sold_cost
+        save_holding(user, stock, owned - amount, cost)
+        update_balance(user.id, total_earnings)
 
     print(f"{user} sold {amount} of {stock} for {total_earnings} coins.")
     return Trade(stock, amount, price, total_earnings, owned - amount, profit)

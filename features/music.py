@@ -6,6 +6,7 @@ import random
 import shutil
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -18,6 +19,7 @@ from core import BASE_DIR, bot, can_hear, error_embed, report_error, send_error,
 MUSIC_SITES = ("youtube.com", "youtu.be", "soundcloud.com")
 MAX_QUEUE = 50
 MUSIC_IDLE = 180  # Seconds with an empty queue before leaving
+REMOVE_TIMEOUT = 60  # Seconds before the remove menu closes
 MUSIC_ALONE = 15  # Seconds without listeners before leaving
 STREAM_MAX_AGE = 3600  # Seconds before a livestream link is refreshed
 MAX_SONG_LENGTH = 3 * 3600  # Seconds
@@ -61,6 +63,7 @@ class Track:
     uploader: str
     requester: discord.Member
     fetched: float = field(default_factory=time.monotonic)
+    queue_id: str = field(default_factory=lambda: uuid.uuid4().hex)  # The same song can be queued twice
 
     @property
     def key(self):
@@ -466,6 +469,7 @@ class MusicView(discord.ui.View):
         self.pause_button.disabled = self.skip_button.disabled = self.player.current is None
         self.loop_button.style = discord.ButtonStyle.success if self.player.loop else discord.ButtonStyle.secondary
         self.shuffle_button.disabled = len(self.player.queue) < 2
+        self.remove_button.disabled = not self.player.queue
 
     async def update(self, interaction):
         self.update_buttons()
@@ -500,6 +504,78 @@ class MusicView(discord.ui.View):
     async def stop_button(self, interaction, button):
         await interaction.response.defer()
         await self.player.close(f"Stopped by {interaction.user.mention}.")
+
+    @discord.ui.button(label="Remove a song", emoji="🗑️", style=discord.ButtonStyle.secondary, row=1)
+    async def remove_button(self, interaction, button):
+        if not self.player.queue:
+            raise ValueError("The queue is empty.")
+        view = RemoveView(self.player)
+        view.delete_menu = interaction.delete_original_response
+        await interaction.response.send_message("🗑️ Which songs should I remove?", view=view, ephemeral=True)
+
+
+class RemoveSelect(discord.ui.Select):
+    """Up to 25 queued songs, which is Discord's limit for one menu."""
+
+    def __init__(self, tracks, first):
+        last = first + len(tracks) - 1
+        super().__init__(
+            placeholder=f"Songs {first}-{last}" if last > first else f"Song {first}",
+            max_values=len(tracks),
+            options=[
+                discord.SelectOption(
+                    label=f"{i}. {track.title}"[:100], value=track.queue_id,
+                    description=f"{track.length}  ·  Added by {track.requester.display_name}"[:100]
+                )
+                for i, track in enumerate(tracks, start=first)
+            ]
+        )
+
+    async def callback(self, interaction):
+        await self.view.remove(interaction, self.values)
+
+
+class RemoveView(discord.ui.View):
+    """Private menu to remove songs from the queue."""
+
+    def __init__(self, player):
+        super().__init__(timeout=REMOVE_TIMEOUT)
+        self.player = player
+        self.delete_menu = None  # Set before sending; deletes the message
+        for start in range(0, len(player.queue), 25):
+            self.add_item(RemoveSelect(player.queue[start:start + 25], start + 1))
+
+    async def interaction_check(self, interaction):
+        problem = listening_problem(interaction)
+        if problem:
+            await send_error(interaction, problem)
+        return not problem
+
+    async def on_error(self, interaction, error, item):
+        await report_error(interaction, error)
+
+    async def on_timeout(self):
+        try:
+            await self.delete_menu()
+        except discord.HTTPException:
+            pass  # Already dismissed
+
+    async def remove(self, interaction, queue_ids):
+        # The queue may have changed since the menu opened, so match by ID
+        removed = [track for track in self.player.queue if track.queue_id in queue_ids]
+        self.player.queue[:] = [track for track in self.player.queue if track.queue_id not in queue_ids]
+        self.stop()
+        if not removed:
+            text = "That's no longer in the queue."
+        elif len(removed) == 1:
+            text = f"🗑️ Removed **{removed[0].link}**."
+        else:
+            text = f"🗑️ Removed {len(removed)} songs."
+        await interaction.response.edit_message(
+            content=None, embed=discord.Embed(description=text, color=discord.Color.greyple()), view=None
+        )
+        if removed:
+            await self.player.refresh_panel()
 
 
 def listening_problem(interaction):

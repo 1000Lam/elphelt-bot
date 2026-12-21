@@ -10,7 +10,7 @@ from discord.ext import commands
 import voice_fix
 from core import ALLOWED_USERS, TOKEN, bot, error_embed, report_error
 # Importing a feature adds its commands
-from features import achievements, blackjack, economy, help, levels, music, stocks, tempvc
+from features import achievements, blackjack, economy, fishing, help, levels, music, slots, stocks, tempvc
 
 voice_fix.apply()  # Must run before joining a voice channel
 
@@ -75,10 +75,11 @@ async def setup_hook():  # Runs once; on_ready runs again after reconnecting
 @bot.event
 async def on_ready():
     print(f"✅ Logged in as {bot.user}")
-    for task in (tempvc.cleanup_task, levels.voice_xp_task, stocks.stock_task):
+    for task in (tempvc.cleanup_task, levels.voice_xp_task, stocks.stock_task, slots.captain_role_task):
         if not task.is_running():
             task.start()
     print("✅ Stock is stonking")
+    await slots.resume_runs()
     activity = discord.Activity(type=discord.ActivityType.watching, name="GUILTY GEAR STRIVE: DUAL RULERS")
     await bot.change_presence(status=discord.Status.online, activity=activity)
     print("✅ Now Watching GUILTY GEAR STRIVE: DUAL RULERS")

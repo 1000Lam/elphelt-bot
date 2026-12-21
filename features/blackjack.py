@@ -6,15 +6,13 @@ import traceback
 import discord
 from discord import app_commands
 
-from core import bot, fmt, load_json, progress_bar, save_json, send_error, user_embed
+from core import bot, fmt, progress_bar, send_error, user_embed
+from database import load_data, save_data, transaction
 from features.economy import get_balance, update_balance
 
-BJSTATS_FILE = "blackjack_stats.json"
 CARD_BACK = "🎴"
 CARD_DELAY = 0.8  # Seconds between steps, to stay under the edit limit
 TURN_TIMEOUT = 30  # Seconds before standing automatically
-
-blackjack_stats = load_json(BJSTATS_FILE)
 
 card = {
     f"{rank}{suit}": value
@@ -26,8 +24,10 @@ card = {
 }
 
 
-def empty_stats():
-    return {'wins': 0, 'losses': 0, 'ties': 0, 'money_won': 0, 'money_lost': 0, 'history': []}
+def get_stats(user_id):
+    return load_data(f"blackjack:{user_id}") or {
+        'wins': 0, 'losses': 0, 'ties': 0, 'money_won': 0, 'money_lost': 0, 'history': []
+    }
 
 
 def games_played(stats):
@@ -36,7 +36,7 @@ def games_played(stats):
 
 def record_blackjack_stats(user_id, bet, result, profit):
     """Save the result, keeping the last 5 games."""
-    stats = blackjack_stats.setdefault(str(user_id), empty_stats())
+    stats = get_stats(user_id)
 
     if result == "win":
         stats['wins'] += 1
@@ -51,7 +51,7 @@ def record_blackjack_stats(user_id, bet, result, profit):
         stats['history'].append("T")
 
     stats['history'] = stats['history'][-5:]
-    save_json(BJSTATS_FILE, blackjack_stats)
+    save_data(f"blackjack:{user_id}", stats)
 
 
 def draw_card():
@@ -149,10 +149,11 @@ class BlackjackGame:
             "tie": (self.bet, 0),
             "loss": (0, -self.bet),
         }[result]
+        with transaction():
+            update_balance(self.user.id, payout)
+            record_blackjack_stats(self.user.id, self.bet, "win" if result == "blackjack" else result, self.profit)
         self.settled = True
         self.result = result
-        update_balance(self.user.id, payout)
-        record_blackjack_stats(self.user.id, self.bet, "win" if result == "blackjack" else result, self.profit)
         self.new_balance = get_balance(self.user.id)[0]
 
     async def finish(self, text):
@@ -270,7 +271,7 @@ async def blackjack(interaction: discord.Interaction, bet: int):
 
 @bot.tree.command(name="blackjackstats", description="View your blackjack statistics 📊")
 async def blackjackstats(interaction: discord.Interaction):
-    stats = blackjack_stats.get(str(interaction.user.id), empty_stats())
+    stats = get_stats(interaction.user.id)
     total_games = games_played(stats)
     if not total_games:
         await interaction.response.send_message(embed=user_embed(

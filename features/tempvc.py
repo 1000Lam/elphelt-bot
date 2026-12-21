@@ -7,9 +7,9 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import ALLOWED_SERVER_IDS, CATEGORY_IDS, UTC_PLUS_7, bot, error_embed, load_json, save_json, send_error
+from core import ALLOWED_SERVER_IDS, CATEGORY_IDS, UTC_PLUS_7, bot, error_embed, send_error
+from database import load_data, save_data
 
-DATA_FILE = "temp_vc_data.json"
 PERSISTENT_VC_NAME = "╰-₊˚ʚ-♡"
 TEMPVC_MIN = 2
 TEMPVC_MAX = 99
@@ -24,11 +24,11 @@ TEMPVC_SIZES = [
     (99, "👔", "Everyone's invited"),
 ]
 
-temp_vcs = load_json(DATA_FILE)
+temp_vcs = load_data("temp_vcs", {})
 
 
 def save_vc_data(data):
-    save_json(DATA_FILE, data)
+    save_data("temp_vcs", data)
 
 
 def default_vc_name(limit):
