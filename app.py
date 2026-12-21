@@ -16,9 +16,12 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+import voice_fix
+
 
 # ---------- Settings (.env) ----------
 load_dotenv()
+voice_fix.apply()  # Must run before joining a voice channel
 
 
 def env_ids(name):
@@ -1148,6 +1151,8 @@ STREAM_MAX_AGE = 3600  # Livestream links expire, so ones that waited longer are
 MAX_SONG_LENGTH = 3 * 3600  # Longest song to download, in seconds
 MUSIC_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_cache")  # Downloaded songs
 MUSIC_CACHE_LIMIT = 2 * 1024 ** 3  # 2 GB. Past this, the songs played longest ago are deleted
+MUSIC_CACHE_MAX_AGE = 3 * 3600  # Seconds between clearing all downloaded songs
+MUSIC_CACHE_MAX_SONGS = 100  # Having more songs than this also clears them
 YTDL_OPTIONS = {
     "format": "bestaudio[abr<=160]/bestaudio/best",  # Discord doesn't sound better above this
     "noplaylist": True,
@@ -1161,6 +1166,7 @@ YTDL_OPTIONS = {
 }
 music_players = {}  # Guild ID -> MusicPlayer
 music_lock = asyncio.Lock()  # So two /play commands can't both join at once
+music_cache_cleared = None  # When the cache was last cleared, None right after starting
 music_downloads = {}  # Song key -> running download, shared by everyone waiting for that song
 
 
@@ -1287,6 +1293,43 @@ def trim_music_cache(keep):
             total -= size
         except OSError:
             pass  # Playing right now
+
+
+def clear_music_cache():
+    """Delete all downloaded songs except those playing, up next or downloading. Leaves unrelated files alone."""
+    in_use = set(music_downloads)
+    for player in music_players.values():
+        in_use.update(track.key for track in [player.current, *player.queue[:1]] if track)
+
+    os.makedirs(MUSIC_CACHE, exist_ok=True)
+    unfinished = [
+        file for file in os.scandir(MUSIC_CACHE)
+        if file.is_file() and " [" in file.name and "]." in file.name and file.name.endswith((".part", ".ytdl"))
+    ]
+    deleted = 0
+    for file in cached_songs() + unfinished:
+        if any(key in file.name for key in in_use):
+            continue
+        try:
+            os.remove(file.path)
+            deleted += 1
+        except OSError:
+            pass  # Still open somewhere, so it goes next time
+    if deleted:
+        print(f"🧹 Cleared {deleted} files from the music cache")
+
+
+@tasks.loop(minutes=1)
+async def music_cache_task():
+    """Clear the cache when the bot starts, every few hours, and when it holds too many songs."""
+    global music_cache_cleared
+    now = time.monotonic()
+    if (
+        music_cache_cleared is None or now - music_cache_cleared >= MUSIC_CACHE_MAX_AGE
+        or len(cached_songs()) > MUSIC_CACHE_MAX_SONGS
+    ):
+        clear_music_cache()
+        music_cache_cleared = now
 
 
 def download_file(track):
@@ -1715,6 +1758,7 @@ async def setup_hook():  # Runs once, unlike on_ready, which runs again after re
             await bot.load_extension("skyfusion_link")
         except commands.ExtensionError as error:  # The bot works fine without it
             traceback.print_exception(error)
+    music_cache_task.start()
     await bot.tree.sync()
     print("✅ Slash commands synced")
 
