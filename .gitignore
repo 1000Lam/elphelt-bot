@@ -26,6 +26,8 @@ build/
 
 # Ignore bot save data and backups
 *.json
+*.db
+*.db-*
 backups/
 music_cache/
 
