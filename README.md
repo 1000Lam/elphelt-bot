@@ -8,5 +8,13 @@ A bot for my server but i put it here so i can git pull
 - /blackjackstats a command for checking how much you far gone
 - /daily collect reward reset every 24 hour
 - /leaderboard show the top 10 richest user
-- /stocks virtual stocks for money-making
-- /tempvc create a voice channel with specific user limit on demand and delete it after abandon for a while
+- /music show the music player and queue
+- /play play a song by name, YouTube link or SoundCloud link. Songs are saved in music_cache (up to 2 GB)
+- /stocks virtual stocks for money-making, trade with !stockbuy and !stocksell
+- /tempvc open a panel to create a voice channel (size, name), then edit, lock or delete it. Empty channels are deleted automatically
+
+# Setup
+- copy .env.example to .env and fill it in
+- pip install -r requirements.txt
+- for music, also install FFmpeg and Deno or Node.js
+- python app.py

@@ -23,3 +23,11 @@ env/
 dist/
 build/
 *.egg-info/
+
+# Ignore bot save data and backups
+*.json
+backups/
+music_cache/
+
+# Ignore private modules
+skyfusion_link.py
