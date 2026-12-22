@@ -3,7 +3,7 @@ import time
 
 import discord
 
-from core import ALLOWED_USERS, bot, error_embed, fmt, ranking_lines, user_embed
+from core import admin_only, bot, error_embed, fmt, ranking_lines, user_embed
 from database import db, transaction
 
 START_COINS = 2500
@@ -34,6 +34,10 @@ def richest_wallets():
 def get_balance(user_id):
     wallet = get_wallet(user_id)
     return wallet["coins"], wallet["dailes"]
+
+
+def get_coins(user_id):
+    return get_wallet(user_id)["coins"]
 
 
 def get_pirate_tokens(user_id):
@@ -123,7 +127,7 @@ async def balance(interaction: discord.Interaction):
     tokens = get_pirate_tokens(interaction.user.id)
     if tokens:
         embed.add_field(name="🏴‍☠️ Pirate tokens", value=f"**{fmt(tokens)}**", inline=True)
-    embed.set_footer(text="Earn more with /daily, /salary, /blackjack, /slots, /fish and /stocks")
+    embed.set_footer(text="Earn more with /daily, /salary, /blackjack, /slots, /fishingtrip and /stocks")
     await interaction.response.send_message(embed=embed)
 
 
@@ -148,10 +152,9 @@ async def leaderboard(interaction: discord.Interaction):
 
 
 @bot.command(name="forcecoin")
+@admin_only()
 async def forcecoin(ctx, *, text: str = ""):
     """Hidden: !forcecoin <amount> [@user] adds coins, or removes them if the amount is negative."""
-    if ctx.author.id not in ALLOWED_USERS:
-        return
     user = ctx.message.mentions[0] if ctx.message.mentions else ctx.author
     try:
         amount = int(text.split()[0].replace(",", ""))
@@ -159,10 +162,10 @@ async def forcecoin(ctx, *, text: str = ""):
         await ctx.send(embed=error_embed("Use `!forcecoin <amount> [@user]`. A negative amount removes coins."))
         return
     if not update_balance(user.id, coins=amount):
-        await ctx.send(embed=error_embed(f"They only have 🪙 {fmt(get_balance(user.id)[0])}."))
+        await ctx.send(embed=error_embed(f"They only have 🪙 {fmt(get_coins(user.id))}."))
         return
 
     print(f"{ctx.author} changed the coins of {user} by {amount}.")
     embed = user_embed(user, "🪙 Coins changed", f"**{amount:+,}**", discord.Color.green())
-    embed.add_field(name="New balance", value=f"🪙 {fmt(get_balance(user.id)[0])}")
+    embed.add_field(name="New balance", value=f"🪙 {fmt(get_coins(user.id))}")
     await ctx.send(embed=embed)

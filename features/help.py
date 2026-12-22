@@ -27,8 +27,8 @@ HELP_SECTIONS = {
         "blackjackstats": "See your wins, losses and profit",
         "slots": "Spin the slot machine once, even while an auto spin is running",
         "autospin": "Spin many times in the background, or check on your auto spin",
-        "captain": "Unlock 30 days of Captain mode with a pirate token",
-        "fish": "Catch and sell fish, and buy better rods and boats",
+        "captain": "Unlock 14 days of Captain mode with a pirate token",
+        "fishingtrip": "Fish for hours in the background, sell your catch and upgrade your gear",
         "stocks": "View, buy and sell stocks",
     },
 }

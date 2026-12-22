@@ -4,13 +4,12 @@ import importlib.util
 import threading
 import traceback
 
-import discord
 from discord.ext import commands
 
 import voice_fix
 from core import ALLOWED_USERS, TOKEN, bot, error_embed, report_error
 # Importing a feature adds its commands
-from features import achievements, blackjack, economy, fishing, help, levels, music, slots, stocks, tempvc
+from features import achievements, blackjack, economy, fishing, help, levels, music, slots, status, stocks, tempvc
 
 voice_fix.apply()  # Must run before joining a voice channel
 
@@ -47,8 +46,8 @@ async def on_voice_state_update(member, before, after):
 
 @bot.event
 async def on_command_error(ctx, error):
-    if isinstance(error, commands.CommandNotFound):
-        return
+    if isinstance(error, (commands.CommandNotFound, commands.CheckFailure)):
+        return  # Unknown, or a hidden command used by someone else
     traceback.print_exception(error)
     await ctx.send(embed=error_embed("Something went wrong. Please try again."))
 
@@ -75,14 +74,12 @@ async def setup_hook():  # Runs once; on_ready runs again after reconnecting
 @bot.event
 async def on_ready():
     print(f"✅ Logged in as {bot.user}")
-    for task in (tempvc.cleanup_task, levels.voice_xp_task, stocks.stock_task, slots.captain_role_task):
+    for task in (tempvc.cleanup_task, levels.voice_xp_task, stocks.stock_task, slots.captain_role_task,
+                 fishing.fishing_task, status.status_task):
         if not task.is_running():
             task.start()
     print("✅ Stock is stonking")
     await slots.resume_runs()
-    activity = discord.Activity(type=discord.ActivityType.watching, name="GUILTY GEAR STRIVE: DUAL RULERS")
-    await bot.change_presence(status=discord.Status.online, activity=activity)
-    print("✅ Now Watching GUILTY GEAR STRIVE: DUAL RULERS")
 
 
 if __name__ == "__main__":

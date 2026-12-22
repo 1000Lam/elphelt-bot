@@ -33,3 +33,6 @@ music_cache/
 
 # Ignore private modules
 skyfusion_link.py
+
+# Ignore local launcher
+start.bat

@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import ALLOWED_SERVER_IDS, CATEGORY_IDS, UTC_PLUS_7, bot, error_embed, send_error
+from core import CATEGORY_IDS, UTC_PLUS_7, bot, check_allowed_server, error_embed, quietly, send_error
 from database import load_data, save_data
 
 PERSISTENT_VC_NAME = "╰-₊˚ʚ-♡"
@@ -129,10 +129,7 @@ class TempVCPanel(discord.ui.View):
             description="Run `/tempvc` again to open a new one. Your voice channel is not affected.",
             color=discord.Color.greyple()
         )
-        try:
-            await self.last_interaction.edit_original_response(embed=embed, view=None)
-        except discord.HTTPException:
-            pass  # Already dismissed
+        await quietly(self.last_interaction.edit_original_response(embed=embed, view=None))
 
 
 class RoomModal(discord.ui.Modal):
@@ -363,8 +360,7 @@ class TempVCControlView(TempVCPanel):
 @app_commands.guild_only()
 @app_commands.describe(limit="Optional: start with this user limit (2-99)")
 async def vc(interaction: discord.Interaction, limit: app_commands.Range[int, TEMPVC_MIN, TEMPVC_MAX] = None):
-    if interaction.guild_id not in ALLOWED_SERVER_IDS:
-        await send_error(interaction, "This command can only be used in the allowed servers.")
+    if not await check_allowed_server(interaction):
         return
 
     # Show their VC, unless they asked for a new one with a limit

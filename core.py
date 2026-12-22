@@ -26,7 +26,7 @@ def env_ids(name):
 
 TOKEN = os.getenv("BOT_TOKEN")
 CATEGORY_IDS = env_ids("CATEGORY_ID")  # For temp VCs, one per server
-ALLOWED_SERVER_IDS = env_ids("ALLOWED_SERVER_ID")  # Servers with /tempvc
+ALLOWED_SERVER_IDS = env_ids("ALLOWED_SERVER_ID")  # Servers with /tempvc and levels
 ALLOWED_USERS = env_ids("ALLOWED_USERS")  # Can use !say
 
 # Only the events the bot needs
@@ -56,12 +56,38 @@ def error_embed(text):
     return discord.Embed(description=f"❌ {text}", color=discord.Color.red())
 
 
+async def respond(interaction, **message):
+    """Reply to the interaction, or send a follow-up if it already has a reply."""
+    if interaction.response.is_done():
+        await interaction.followup.send(**message)
+    else:
+        await interaction.response.send_message(**message)
+
+
 async def send_error(interaction, text):
     """Show an error only to the user."""
-    if interaction.response.is_done():
-        await interaction.followup.send(embed=error_embed(text), ephemeral=True)
-    else:
-        await interaction.response.send_message(embed=error_embed(text), ephemeral=True)
+    await respond(interaction, embed=error_embed(text), ephemeral=True)
+
+
+async def quietly(awaitable):
+    """Edit or delete a message that may be gone already, or that is too old to change."""
+    try:
+        return await awaitable
+    except discord.HTTPException:
+        return None
+
+
+def admin_only():
+    """For hidden ! commands: everyone else gets no reply at all."""
+    return commands.check(lambda ctx: ctx.author.id in ALLOWED_USERS)
+
+
+async def check_allowed_server(interaction):
+    """Whether this is an allowed server. Shows an error if not."""
+    if interaction.guild_id in ALLOWED_SERVER_IDS:
+        return True
+    await send_error(interaction, "This command can only be used in the allowed servers.")
+    return False
 
 
 async def report_error(interaction, error):
@@ -73,6 +99,52 @@ async def report_error(interaction, error):
         await send_error(interaction, "Something went wrong. Please try again.")
 
 
+class BaseView(discord.ui.View):
+    """Buttons that show errors to the user."""
+
+    async def on_error(self, interaction, error, item):
+        await report_error(interaction, error)
+
+
+class PanelView(BaseView):
+    """Buttons that disappear when nobody used them for a while."""
+
+    def __init__(self, timeout, interaction=None):
+        super().__init__(timeout=timeout)
+        self.interaction = interaction  # The last one that can edit the message
+
+    async def on_timeout(self):
+        await quietly(self.interaction.edit_original_response(view=None))
+
+
+async def find_channel_and_user(channel_id, user_id):
+    """Get both from saved IDs. The user is a member if possible, for their server name and avatar."""
+    channel = bot.get_channel(channel_id) or bot.get_partial_messageable(channel_id)
+    guild = getattr(channel, "guild", None)
+    user = guild and guild.get_member(user_id) or bot.get_user(user_id) or await bot.fetch_user(user_id)
+    return channel, user
+
+
+async def post_result(channel, user, emoji, name, embed, reminder):
+    """Post a finished auto spin or trip for everyone. With a reminder, also DM them. Returns False if nobody saw it."""
+    messaged = False
+    if reminder:
+        try:
+            await user.send(f"🔔 Your {name} is done!", embed=embed)
+            messaged = True
+        except discord.HTTPException:  # Their DMs are closed, so ping them in the channel
+            pass
+    try:
+        await channel.send(
+            f"{emoji} {user.mention}'s {name} is done!", embed=embed,
+            allowed_mentions=discord.AllowedMentions(users=reminder and not messaged)
+        )
+        return True
+    except Exception as error:
+        print(f"Could not post a finished {name}: {error!r}")
+        return messaged
+
+
 def ranking_lines(entries):
     """Top 10 lines with medals, from (user, text) pairs."""
     medals = ["🥇", "🥈", "🥉"]
@@ -80,6 +152,15 @@ def ranking_lines(entries):
         f"{medals[i] if i < 3 else f'`#{i + 1}`'} **{discord.utils.escape_markdown(user.display_name)}**  ·  {text}"
         for i, (user, text) in enumerate(entries[:10])
     )
+
+
+def allowed_voice_channels():
+    """Voice and stage channels in the allowed servers, without the AFK channels."""
+    for guild in bot.guilds:
+        if guild.id in ALLOWED_SERVER_IDS:
+            for channel in [*guild.voice_channels, *guild.stage_channels]:
+                if channel != guild.afk_channel:
+                    yield channel
 
 
 def can_hear(member):

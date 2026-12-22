@@ -4,7 +4,7 @@ from discord import app_commands
 
 from core import bot, fmt, progress_bar, user_embed
 from features.blackjack import games_played, get_stats
-from features.economy import get_balance, richest_wallets
+from features.economy import get_coins, richest_wallets
 
 GAME_ROLES = {"Gambler": 25, "High Roller": 100}  # Blackjack games played
 MONEY_ROLES = {  # Coins owned
@@ -41,10 +41,10 @@ async def update_achievement_roles(guild, user, earned):
 @bot.tree.command(name="achievement", description="Claim your achievements! 🏆")
 @app_commands.guild_only()
 async def achievement(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)  # Role changes can be slow
+    await interaction.response.defer()  # Role changes can be slow
     stats = get_stats(interaction.user.id)
     games = games_played(stats)
-    coins = get_balance(interaction.user.id)[0]
+    coins = get_coins(interaction.user.id)
 
     earned = set()
     sections = []
@@ -79,4 +79,4 @@ async def achievement(interaction: discord.Interaction):
             value="An admin needs to give me Manage Roles and move my role above the achievement roles.",
             inline=False
         )
-    await interaction.followup.send(embed=embed, ephemeral=True)
+    await interaction.followup.send(embed=embed)

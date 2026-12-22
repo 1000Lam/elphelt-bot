@@ -8,13 +8,13 @@ from discord import app_commands
 
 from core import bot, fmt, progress_bar, send_error, user_embed
 from database import load_data, save_data, transaction
-from features.economy import get_balance, update_balance
+from features.economy import get_coins, update_balance
 
 CARD_BACK = "🎴"
 CARD_DELAY = 0.8  # Seconds between steps, to stay under the edit limit
 TURN_TIMEOUT = 30  # Seconds before standing automatically
 
-card = {
+CARDS = {
     f"{rank}{suit}": value
     for rank, value in {
         "A": 11, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7,
@@ -26,12 +26,12 @@ card = {
 
 def get_stats(user_id):
     return load_data(f"blackjack:{user_id}") or {
-        'wins': 0, 'losses': 0, 'ties': 0, 'money_won': 0, 'money_lost': 0, 'history': []
+        "wins": 0, "losses": 0, "ties": 0, "money_won": 0, "money_lost": 0, "history": []
     }
 
 
 def games_played(stats):
-    return stats['wins'] + stats['losses'] + stats['ties']
+    return stats["wins"] + stats["losses"] + stats["ties"]
 
 
 def record_blackjack_stats(user_id, bet, result, profit):
@@ -39,23 +39,23 @@ def record_blackjack_stats(user_id, bet, result, profit):
     stats = get_stats(user_id)
 
     if result == "win":
-        stats['wins'] += 1
-        stats['money_won'] += profit
-        stats['history'].append("W")
+        stats["wins"] += 1
+        stats["money_won"] += profit
+        stats["history"].append("W")
     elif result == "loss":
-        stats['losses'] += 1
-        stats['money_lost'] += bet
-        stats['history'].append("L")
+        stats["losses"] += 1
+        stats["money_lost"] += bet
+        stats["history"].append("L")
     elif result == "tie":
-        stats['ties'] += 1
-        stats['history'].append("T")
+        stats["ties"] += 1
+        stats["history"].append("T")
 
-    stats['history'] = stats['history'][-5:]
+    stats["history"] = stats["history"][-5:]
     save_data(f"blackjack:{user_id}", stats)
 
 
 def draw_card():
-    return random.choice(list(card.items()))
+    return random.choice(list(CARDS.items()))
 
 
 def hand_total(hand):
@@ -154,7 +154,7 @@ class BlackjackGame:
             record_blackjack_stats(self.user.id, self.bet, "win" if result == "blackjack" else result, self.profit)
         self.settled = True
         self.result = result
-        self.new_balance = get_balance(self.user.id)[0]
+        self.new_balance = get_coins(self.user.id)
 
     async def finish(self, text):
         self.embed.color = {
@@ -249,13 +249,10 @@ class BlackjackGame:
 @bot.tree.command(name="blackjack", description="Play blackjack with me! 🎰")
 @app_commands.describe(bet="How many coins to bet")
 @app_commands.guild_only()
-async def blackjack(interaction: discord.Interaction, bet: int):
+async def blackjack(interaction: discord.Interaction, bet: app_commands.Range[int, 1]):
     user_id = interaction.user.id
-    if bet <= 0:
-        await send_error(interaction, "Your bet must be greater than 0!")
-        return
     if not update_balance(user_id, -bet):
-        await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(get_balance(user_id)[0])}")
+        await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(get_coins(user_id))}")
         return
 
     game = BlackjackGame(interaction, bet)
@@ -279,8 +276,8 @@ async def blackjackstats(interaction: discord.Interaction):
         ))
         return
 
-    profit = stats['money_won'] - stats['money_lost']
-    history = " ".join({"W": "🟢", "L": "🔴", "T": "🔵"}[game] for game in stats['history'])
+    profit = stats["money_won"] - stats["money_lost"]
+    history = " ".join({"W": "🟢", "L": "🔴", "T": "🔵"}[game] for game in stats["history"])
 
     embed = user_embed(
         interaction.user, "📊 Blackjack stats",
@@ -288,9 +285,9 @@ async def blackjackstats(interaction: discord.Interaction):
         f"  ·  Games played: {fmt(total_games)}",
         discord.Color.green() if profit >= 0 else discord.Color.red()
     )
-    embed.add_field(name="🏆 Wins", value=fmt(stats['wins']), inline=True)
-    embed.add_field(name="💔 Losses", value=fmt(stats['losses']), inline=True)
-    embed.add_field(name="🤝 Ties", value=fmt(stats['ties']), inline=True)
+    embed.add_field(name="🏆 Wins", value=fmt(stats["wins"]), inline=True)
+    embed.add_field(name="💔 Losses", value=fmt(stats["losses"]), inline=True)
+    embed.add_field(name="🤝 Ties", value=fmt(stats["ties"]), inline=True)
     embed.add_field(name="💰 Won", value=f"🪙 {fmt(stats['money_won'])}", inline=True)
     embed.add_field(name="💸 Lost", value=f"🪙 {fmt(stats['money_lost'])}", inline=True)
     embed.add_field(name="💵 Profit", value=f"🪙 {profit:+,}", inline=True)

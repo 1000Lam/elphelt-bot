@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import BASE_DIR, bot, can_hear, error_embed, report_error, send_error, user_embed
+from core import BASE_DIR, BaseView, bot, can_hear, error_embed, quietly, send_error, user_embed
 
 MUSIC_SITES = ("youtube.com", "youtu.be", "soundcloud.com")
 MAX_QUEUE = 50
@@ -315,11 +315,8 @@ class MusicPlayer:
         """Move the panel to the bottom of the chat."""
         old, self.panel = self.panel, None
         self.view.update_buttons()
-        try:
-            if old:
-                await old.delete()
-        except discord.HTTPException:
-            pass
+        if old:
+            await quietly(old.delete())
         try:
             self.panel = await self.text_channel.send(embed=self.build_embed(), view=self.view)
         except discord.HTTPException as e:
@@ -327,11 +324,8 @@ class MusicPlayer:
 
     async def refresh_panel(self):
         self.view.update_buttons()
-        if self.panel:
-            try:
-                await self.panel.edit(embed=self.build_embed(), view=self.view)
-            except discord.HTTPException:
-                pass  # Deleted; the next song posts a new one
+        if self.panel:  # If it was deleted, the next song posts a new one
+            await quietly(self.panel.edit(embed=self.build_embed(), view=self.view))
 
     async def report(self, text):
         try:
@@ -440,18 +434,11 @@ class MusicPlayer:
 
         embed = discord.Embed(title="👋 Music stopped", description=reason, color=discord.Color.greyple())
         if self.panel:
-            try:
-                await self.panel.edit(embed=embed, view=None)
-            except discord.HTTPException:
-                pass  # Already deleted
+            await quietly(self.panel.edit(embed=embed, view=None))
 
 
-class MusicView(discord.ui.View):
-    """Player buttons, for people listening."""
-
-    def __init__(self, player):
-        super().__init__(timeout=None)
-        self.player = player
+class ListenerView(BaseView):
+    """Buttons that only work for people listening."""
 
     async def interaction_check(self, interaction):
         problem = listening_problem(interaction)
@@ -459,8 +446,13 @@ class MusicView(discord.ui.View):
             await send_error(interaction, problem)
         return not problem
 
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
+
+class MusicView(ListenerView):
+    """Player buttons."""
+
+    def __init__(self, player):
+        super().__init__(timeout=None)
+        self.player = player
 
     def update_buttons(self):
         paused = bool(self.player.voice and self.player.voice.is_paused())
@@ -535,7 +527,7 @@ class RemoveSelect(discord.ui.Select):
         await self.view.remove(interaction, self.values)
 
 
-class RemoveView(discord.ui.View):
+class RemoveView(ListenerView):
     """Private menu to remove songs from the queue."""
 
     def __init__(self, player):
@@ -545,20 +537,8 @@ class RemoveView(discord.ui.View):
         for start in range(0, len(player.queue), 25):
             self.add_item(RemoveSelect(player.queue[start:start + 25], start + 1))
 
-    async def interaction_check(self, interaction):
-        problem = listening_problem(interaction)
-        if problem:
-            await send_error(interaction, problem)
-        return not problem
-
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
-
     async def on_timeout(self):
-        try:
-            await self.delete_menu()
-        except discord.HTTPException:
-            pass  # Already dismissed
+        await quietly(self.delete_menu())
 
     async def remove(self, interaction, queue_ids):
         # The queue may have changed since the menu opened, so match by ID

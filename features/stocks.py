@@ -7,9 +7,9 @@ from dataclasses import dataclass
 import discord
 from discord.ext import tasks
 
-from core import bot, error_embed, fmt, report_error, user_embed
+from core import BaseView, bot, error_embed, fmt, quietly, report_error, user_embed
 from database import db, load_data, save_data, transaction
-from features.economy import get_balance, update_balance
+from features.economy import get_coins, update_balance
 
 STOCK_PANEL_TIMEOUT = 30  # Seconds without a click before a panel closes
 STOCK_TRADE_TIMEOUT = 120  # Seconds to type an amount
@@ -112,7 +112,7 @@ def build_stocks_embed(closed=False):
     if closed:
         description = f"Prices from <t:{int(time.time())}:t>. Run `/stocks` to see graphs and trade."
     else:
-        description = f"{next_change_text()}\nPick a stock below to see its graph and trade. Only you will see it."
+        description = f"{next_change_text()}\nPick a stock below to see its graph and trade. Only you will see that part."
     embed = discord.Embed(
         title="📈 Stock market",
         description=description,
@@ -151,7 +151,7 @@ def build_stock_embed(user, stock, notice=None):
     embed.add_field(
         name="🎒 Your shares", value=holding_text(owned, data["price"], cost) if owned else "None yet", inline=True
     )
-    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_balance(user.id)[0])}", inline=True)
+    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
     embed.set_footer(text=f"Closes after {STOCK_PANEL_TIMEOUT} seconds without a click")
     return embed
 
@@ -169,7 +169,7 @@ def build_portfolio_embed(user):
     if not embed.fields:
         embed.description = "You don't own any stocks yet. Pick one from the menu to buy it."
     embed.add_field(name="📈 Total value", value=f"🪙 {fmt(total)}", inline=True)
-    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_balance(user.id)[0])}", inline=True)
+    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
     return embed
 
 
@@ -217,7 +217,7 @@ class Trade:
 def buy_stock(user, stock, amount_text):
     """Buy at the current price. ValueErrors are shown to the user."""
     with transaction():
-        coins = get_balance(user.id)[0]
+        coins = get_coins(user.id)
         price = load_stock_prices()[stock]["price"]
         amount = parse_stock_amount(amount_text, coins // price)
         total_cost = price * amount
@@ -264,7 +264,7 @@ def build_trade_embed(user, title, trade):
     embed.add_field(name="You now own", value=f"🎒 {fmt(trade.owned)}", inline=True)
     if trade.profit is not None:
         embed.add_field(name="Profit", value=f"🪙 {trade.profit:+,}", inline=True)
-    embed.set_footer(text=f"Balance: {fmt(get_balance(user.id)[0])} coins")
+    embed.set_footer(text=f"Balance: {fmt(get_coins(user.id))} coins")
     return embed
 
 
@@ -298,7 +298,7 @@ class StockTradeModal(discord.ui.Modal):
         await report_error(interaction, error)
 
 
-class StockView(discord.ui.View):
+class StockView(BaseView):
     """Private controls to trade or switch stock."""
 
     def __init__(self, user, stock):
@@ -308,14 +308,8 @@ class StockView(discord.ui.View):
         self.delete_panel = None  # Set after sending; deletes the message
         self.update_controls()
 
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
-
     async def on_timeout(self):
-        try:
-            await self.delete_panel()
-        except discord.HTTPException:
-            pass  # Already dismissed
+        await quietly(self.delete_panel())
 
     def owned(self):
         return get_holding(self.user, self.stock)[0]
@@ -347,7 +341,7 @@ class StockView(discord.ui.View):
 
     @discord.ui.button(label="Buy", emoji="🛒", style=discord.ButtonStyle.success, row=1)
     async def buy_button(self, interaction, button):
-        coins = get_balance(self.user.id)[0]
+        coins = get_coins(self.user.id)
         price = load_stock_prices()[self.stock]["price"]
         if coins < price:
             raise ValueError(f"One {self.stock} costs 🪙 {fmt(price)}, but you only have 🪙 {fmt(coins)}.")
@@ -365,7 +359,7 @@ class StockView(discord.ui.View):
         await self.refresh(interaction)
 
 
-class MarketView(discord.ui.View):
+class MarketView(BaseView):
     """Public controls, for everyone."""
 
     def __init__(self):
@@ -373,14 +367,8 @@ class MarketView(discord.ui.View):
         self.edit_summary = None  # Set after sending; edits the message
         self.stock_select.options = [discord.SelectOption(label=stock, emoji="📈") for stock in load_stock_prices()]
 
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
-
     async def on_timeout(self):
-        try:
-            await self.edit_summary(embed=build_stocks_embed(closed=True), view=None)
-        except discord.HTTPException:
-            pass  # Already deleted
+        await quietly(self.edit_summary(embed=build_stocks_embed(closed=True), view=None))
 
     async def refresh(self, interaction):
         await interaction.response.edit_message(embed=build_stocks_embed(), view=self)
@@ -404,7 +392,7 @@ class MarketView(discord.ui.View):
 
     @discord.ui.button(label="My stocks", emoji="💼", style=discord.ButtonStyle.primary, row=1)
     async def portfolio_button(self, interaction, button):
-        await interaction.response.send_message(embed=build_portfolio_embed(interaction.user), ephemeral=True)
+        await interaction.response.send_message(embed=build_portfolio_embed(interaction.user))
 
     @discord.ui.button(label="Refresh", emoji="🔄", style=discord.ButtonStyle.secondary, row=1)
     async def refresh_button(self, interaction, button):

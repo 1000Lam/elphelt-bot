@@ -1,4 +1,4 @@
-"""XP from chatting and voice, /rank, /levels and /salary."""
+"""XP from chatting and voice, /rank, /levels and /salary. Only in the allowed servers."""
 import time
 from datetime import datetime, timedelta
 
@@ -6,9 +6,12 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import UTC_PLUS_7, bot, can_hear, fmt, progress_bar, ranking_lines, send_error, user_embed
+from core import (
+    ALLOWED_SERVER_IDS, UTC_PLUS_7, allowed_voice_channels, bot, can_hear, check_allowed_server, fmt, progress_bar,
+    quietly, ranking_lines, send_error, user_embed
+)
 from database import db, transaction
-from features.economy import get_balance, update_balance
+from features.economy import get_coins, update_balance
 
 MESSAGE_XP = 15  # First message after a break
 MESSAGE_XP_BONUS = 2  # Added each time you keep chatting
@@ -91,10 +94,7 @@ async def announce_level_up(channel, member, level):
         f"{member.mention} can now earn up to 🪙 **{fmt(full_salary(level))}** a day with `/salary`.",
         discord.Color.gold()
     )
-    try:
-        await channel.send(embed=embed)
-    except discord.HTTPException:
-        pass  # Not allowed to talk here
+    await quietly(channel.send(embed=embed))  # Fails if not allowed to talk here
 
 
 def next_message_xp(user_id, now):
@@ -111,7 +111,9 @@ def next_message_xp(user_id, now):
 
 
 async def give_message_xp(message):
-    if not message.guild or message.webhook_id or message.content.startswith("!"):
+    if not message.guild or message.guild.id not in ALLOWED_SERVER_IDS:
+        return
+    if message.webhook_id or message.content.startswith("!"):
         return
     if message.type not in (discord.MessageType.default, discord.MessageType.reply):
         return  # Joins, boosts and so on
@@ -125,19 +127,16 @@ async def give_message_xp(message):
 
 def active_voice_members(channel):
     """Members earning voice XP, if there are at least two."""
-    if channel == channel.guild.afk_channel:
-        return []
     members = [member for member in channel.members if can_hear(member)]
     return members if len(members) > 1 else []
 
 
 @tasks.loop(minutes=1)
 async def voice_xp_task():
-    for guild in bot.guilds:
-        for channel in [*guild.voice_channels, *guild.stage_channels]:
-            members = {member.id: member for member in active_voice_members(channel)}
-            for user_id, level in add_xp(members, VOICE_XP).items():
-                await announce_level_up(channel, members[user_id], level)
+    for channel in allowed_voice_channels():
+        members = {member.id: member for member in active_voice_members(channel)}
+        for user_id, level in add_xp(members, VOICE_XP).items():
+            await announce_level_up(channel, members[user_id], level)
 
     with transaction():  # Old days are no longer claimable
         db.execute("DELETE FROM activity WHERE day < ?", (activity_day(7),))
@@ -153,6 +152,9 @@ def level_ranking(guild):
 @app_commands.describe(member="Optional: see someone else's level")
 @app_commands.guild_only()
 async def rank(interaction: discord.Interaction, member: discord.Member = None):
+    if not await check_allowed_server(interaction):
+        return
+
     member = member or interaction.user
     if member.bot:
         await send_error(interaction, "Bots don't earn XP.")
@@ -190,6 +192,9 @@ async def rank(interaction: discord.Interaction, member: discord.Member = None):
 @bot.tree.command(name="levels", description="View the 10 highest levels in this server 🌟")
 @app_commands.guild_only()
 async def levels(interaction: discord.Interaction):
+    if not await check_allowed_server(interaction):
+        return
+
     ranking = level_ranking(interaction.guild)
     entries = [(member, f"Level {level_progress(xp)[0]}  ·  {fmt(xp)} XP") for member, xp in ranking[:10]]
     embed = discord.Embed(
@@ -204,7 +209,11 @@ async def levels(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="salary", description="Claim yesterday's salary, based on your level and activity 💼")
+@app_commands.guild_only()
 async def salary(interaction: discord.Interaction):
+    if not await check_allowed_server(interaction):
+        return
+
     user_id = interaction.user.id
     yesterday = activity_day(1)
     day_xp, claimed = get_activity(user_id, yesterday)
@@ -234,5 +243,5 @@ async def salary(interaction: discord.Interaction):
     )
     embed.add_field(name="You received", value=f"🪙 +{fmt(pay)}", inline=True)
     embed.add_field(name=f"Level {level} full salary", value=f"🪙 {fmt(full_salary(level))}", inline=True)
-    embed.add_field(name="New balance", value=f"🪙 {fmt(get_balance(user_id)[0])}", inline=True)
+    embed.add_field(name="New balance", value=f"🪙 {fmt(get_coins(user_id))}", inline=True)
     await interaction.response.send_message(embed=embed)

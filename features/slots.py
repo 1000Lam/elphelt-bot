@@ -9,25 +9,28 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import ALLOWED_USERS, bot, error_embed, fmt, progress_bar, report_error, send_error, user_embed
+from core import (
+    BaseView, PanelView, admin_only, bot, error_embed, find_channel_and_user, fmt, post_result, progress_bar,
+    report_error, respond, send_error, user_embed
+)
 from database import delete_data, find_data, save_data
 from features.achievements import get_or_create_role
 from features.economy import (
-    captain_until, get_balance, get_pirate_tokens, is_captain, reset_pirate, unlock_captain, update_balance
+    captain_until, get_coins, get_pirate_tokens, is_captain, reset_pirate, unlock_captain, update_balance
 )
 from features.help import command_mention
 
 SYMBOLS = {  # Symbol -> (weight out of 100, payout for three)
     "🍒": (30, 6),
-    "🍋": (25, 9),
-    "🍇": (20, 12),
-    "🔔": (13, 35),
-    "💎": (8, 80),
-    "7️⃣": (4, 260),
-}  # Two of a kind returns the bet. Players get back 102.5% on average
+    "🍋": (25, 10),
+    "🍇": (20, 15),
+    "🔔": (13, 50),
+    "💎": (8, 200),
+    "7️⃣": (4, 1000),
+}  # Two of a kind returns half the bet. Players get back 96% on average
 WINS = {symbol * 3: payout for symbol, (_, payout) in SYMBOLS.items()}  # Name in the tally -> payout
 PIRATE_FLAG = "🏴‍☠️"  # Three of these is a pirate token, and returns the bet
-PIRATE_TOKEN_ODDS = 13_750_000  # Divided by the bet, so 1 in 137,500 spins at 100 coins
+PIRATE_TOKEN_ODDS = 13_750  # 1 in this many spins at the bet below. Better odds let captains profit from slots
 PIRATE_TOKEN_MAX_BET = 1000  # Higher bets don't improve the odds
 PIRATE_GIF = "https://klipy.com/gifs/pirate-shop-access-discord-fake-gift"
 MIN_BET = 5
@@ -38,8 +41,8 @@ SPIN_DELAY = 1.8  # Seconds between automatic spins, so 1000 take 30 minutes
 REVEAL_DELAY = 0.8  # Seconds between reels on a single spin
 SKIP_SPINS = 10
 CAPTAIN_SKIP_SPINS = 100
-CAPTAIN_DAYS = 30
-CAPTAIN_JACKPOT = 6875  # Times the bet, when a captain finds a token. That is 6,875,000 at 1000 coins
+CAPTAIN_DAYS = 14
+CAPTAIN_JACKPOT = 500  # Times the bet, when a captain finds a token. Captains get back up to 99.7% with it
 CAPTAIN_ROLE = "Slots Pirate Token"
 SPIN_AGAIN_TIMEOUT = 600  # Seconds until the buttons on a single spin disappear
 INTERACTION_LIFETIME = 840  # Discord only allows private replies for 15 minutes after a command or click
@@ -54,8 +57,9 @@ def spin_reels():
 
 
 def token_odds(bet):
-    """A spin finds a pirate token 1 in this many times."""
-    return PIRATE_TOKEN_ODDS // min(bet, PIRATE_TOKEN_MAX_BET)
+    """A spin finds a pirate token 1 in this many times. A 4 times smaller bet only halves the chance."""
+    odds = PIRATE_TOKEN_ODDS * (PIRATE_TOKEN_MAX_BET / min(bet, PIRATE_TOKEN_MAX_BET)) ** 0.5
+    return round(odds / 50) * 50  # Easier to read
 
 
 def spin_result(reels):
@@ -66,7 +70,7 @@ def spin_result(reels):
     count = reels.count(symbol)
     if count == 1:
         return "loss", 0
-    return (symbol * 3, WINS[symbol * 3]) if count == 3 else ("pair", 1)
+    return (symbol * 3, WINS[symbol * 3]) if count == 3 else ("pair", 0.5)
 
 
 SAVED_FIELDS = (
@@ -97,14 +101,14 @@ class SlotRun:
         self.next_spin = 0  # Clock time of the next automatic spin
         self.reminder = False
         self.finished = None  # Why it ended
-        self.seen = False  # Whether they saw the final summary
+        self.seen = False  # Whether the final summary was posted, or shown to them
         self.wake = asyncio.Event()  # Ends the wait between spins
         self.interaction = None  # Their latest one, for sending a private message
         self.interaction_time = 0
         self.task = None
 
     def save(self):
-        """Save an auto spin until its final summary was seen."""
+        """Save an auto spin until its final summary was posted."""
         if self.spins == 1:
             return
         if self.seen:
@@ -125,8 +129,8 @@ class SlotRun:
         return run
 
     def mark_seen(self):
-        """Call before showing the panel, so the final summary isn't sent twice."""
-        if self.finished and not self.seen:
+        """Call before showing the panel. Only counts once posting the final summary failed."""
+        if self.finished and not self.seen and self.task and self.task.done():
             self.seen = True
             self.save()
 
@@ -140,7 +144,7 @@ class SlotRun:
             return "✅ All spins are done."
         if self.budget is not None and self.bet - self.profit > self.budget:
             return "🛑 Stopped, because the next spin could go over your budget."
-        if get_balance(self.user.id)[0] < self.bet:
+        if get_coins(self.user.id) < self.bet:
             return "🛑 Stopped, because you don't have enough coins for another spin."
         return None
 
@@ -153,7 +157,7 @@ class SlotRun:
         found = self.user.id in forced_tokens or random.randrange(token_odds(self.bet)) == 0
         reels = [PIRATE_FLAG] * 3 if found else spin_reels()
         name, multiplier = spin_result(reels)
-        payout = self.bet * multiplier
+        payout = self.bet // 2 if name == "pair" else self.bet * multiplier
         jackpot = found and is_captain(self.user.id)
         token = int(found and not jackpot)
         bonus = self.bet * CAPTAIN_JACKPOT if jackpot else 0
@@ -177,7 +181,7 @@ class SlotRun:
 
     def counts(self, tally):
         won = sum(tally[name] for name in [*WINS, PIRATE_FLAG])
-        return f"🟢 {fmt(won)} won  ·  🔵 {fmt(tally['pair'])} bet back  ·  🔴 {fmt(tally['loss'])} lost"
+        return f"🟢 {fmt(won)} won  ·  🔵 {fmt(tally['pair'])} half back  ·  🔴 {fmt(tally['loss'])} lost"
 
     def summary(self):
         lines = [self.counts(self.tally)]
@@ -221,7 +225,7 @@ class SlotRun:
                 result = f"**Three {symbol}** pays **{multiplier}×**"
                 color = discord.Color.green()
             elif multiplier:
-                result = f"**Pair of {symbol}** returns your bet"
+                result = f"**Pair of {symbol}** returns half your bet"
                 color = discord.Color.blurple()
             else:
                 result = "No match this time"
@@ -237,7 +241,7 @@ class SlotRun:
         embed.add_field(name="Bet", value=f"🪙 {fmt(self.bet)}", inline=True)
         embed.add_field(name="Profit", value=f"🪙 **{self.profit:+,}**" if revealed else "...", inline=True)
         embed.add_field(
-            name="Balance", value=f"🪙 {fmt(get_balance(self.user.id)[0])}" if revealed else "...", inline=True
+            name="Balance", value=f"🪙 {fmt(get_coins(self.user.id))}" if revealed else "...", inline=True
         )
         return embed
 
@@ -263,7 +267,7 @@ class SlotRun:
         embed = user_embed(self.user, "🎰 Auto spin", text, color)
         embed.add_field(name="Bet", value=f"🪙 {fmt(self.bet)}", inline=True)
         embed.add_field(name="Profit", value=f"🪙 **{self.profit:+,}**", inline=True)
-        embed.add_field(name="Balance", value=f"🪙 {fmt(get_balance(self.user.id)[0])}", inline=True)
+        embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(self.user.id))}", inline=True)
         if self.budget is not None:
             embed.add_field(name="Budget left", value=f"🪙 {fmt(self.budget + self.profit)}", inline=True)
         if self.done:
@@ -339,28 +343,20 @@ class SlotRun:
         await self.announce_tokens()
 
     async def send_result(self):
-        """Send the final summary privately. Otherwise /autospin shows it next time."""
+        """Post the final summary in the channel. If that fails, send it privately or let /autospin show it."""
         embed = self.auto_embed()
-        if self.interaction and time.monotonic() - self.interaction_time < INTERACTION_LIFETIME:
+        self.seen = await post_result(self.channel, self.user, "🎰", "auto spin", embed, self.reminder)
+        if not self.seen and self.interaction and time.monotonic() - self.interaction_time < INTERACTION_LIFETIME:
             try:
                 await self.interaction.followup.send("🎰 Your auto spin is done!", embed=embed, ephemeral=True)
                 self.seen = True
             except Exception as error:
                 print(f"Could not send a private slots summary: {error!r}")
-        if not self.reminder:
-            return
-
-        self.reminder = False
-        try:
-            await self.user.send("🔔 Your auto spin is done!", embed=embed)
-            self.seen = True
-        except discord.HTTPException:  # Their DMs are closed, so ping without showing the result
-            await self.channel.send(f"🔔 {self.user.mention} Your auto spin is done! See the summary with `/autospin`.")
 
 
 def build_paytable_embed(user, bet=None):
     lines = [f"{name}  **{payout}×**" for name, payout in reversed(WINS.items())]
-    lines.append("\nAny pair returns your bet")
+    lines.append("\nAny pair returns half your bet")
     odds = f"1 in {fmt(token_odds(bet))} at your bet" if bet else (
         f"1 in {fmt(token_odds(100))} at 100 coins, up to 1 in {fmt(token_odds(PIRATE_TOKEN_MAX_BET))} "
         f"at {fmt(PIRATE_TOKEN_MAX_BET)} or more"
@@ -369,34 +365,24 @@ def build_paytable_embed(user, bet=None):
     return user_embed(user, "📋 Paytable", "\n".join(lines), discord.Color.gold())
 
 
-class SpinView(discord.ui.View):
+class SpinView(PanelView):
     """Buttons under a single spin."""
 
     def __init__(self, user, bet):
-        super().__init__(timeout=SPIN_AGAIN_TIMEOUT)
+        super().__init__(SPIN_AGAIN_TIMEOUT)
         self.user = user
         self.bet = bet
-        self.interaction = None  # The last one that can edit the message
         self.spin_button.label = f"Spin again ({fmt(bet)})"
         self.set_spinning(True)
 
     def set_spinning(self, spinning):
         self.spin_button.disabled = spinning
 
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
-
-    async def on_timeout(self):
-        try:
-            await self.interaction.edit_original_response(view=None)
-        except discord.HTTPException:  # Deleted, or too old to edit
-            pass
-
     async def play(self, interaction):
         """Pay for a spin and show it. Auto spins aren't affected."""
         if interaction.user.id != self.user.id:
             raise ValueError("That isn't your slot machine. Start your own with `/slots`.")
-        coins = get_balance(self.user.id)[0]
+        coins = get_coins(self.user.id)
         if coins < self.bet:
             raise ValueError(f"You don't have enough coins! Your balance: 🪙 {fmt(coins)}")
 
@@ -433,7 +419,7 @@ class SpinView(discord.ui.View):
         )
 
 
-class SlotView(discord.ui.View):
+class SlotView(BaseView):
     """Auto spin buttons on a private panel. The fixed IDs let old panels work after a restart."""
 
     def __init__(self, run=None):
@@ -445,9 +431,6 @@ class SlotView(discord.ui.View):
             )
             if not is_captain(run.user.id):
                 self.remove_item(self.captain_skip_button)
-
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
 
     def get_run(self, interaction):
         run = slot_runs.get(interaction.user.id)
@@ -521,9 +504,8 @@ async def send_panel(interaction, run, notice=None):
     """Show an auto spin to its owner only."""
     run.used_by(interaction)
     run.mark_seen()
-    send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-    await send(
-        embed=run.auto_embed(notice), ephemeral=True, **({} if run.finished else {"view": SlotView(run)})
+    await respond(
+        interaction, embed=run.auto_embed(notice), ephemeral=True, **({} if run.finished else {"view": SlotView(run)})
     )
 
 
@@ -536,9 +518,7 @@ async def resume_runs():
     for user_id, data in find_data("slot_run:").items():
         user_id = int(user_id)
         try:
-            channel = bot.get_channel(data["channel_id"]) or bot.get_partial_messageable(data["channel_id"])
-            guild = getattr(channel, "guild", None)
-            user = guild and guild.get_member(user_id) or bot.get_user(user_id) or await bot.fetch_user(user_id)
+            channel, user = await find_channel_and_user(data["channel_id"], user_id)
             if user_id in slot_runs:
                 continue
             run = SlotRun.load(user, channel, data)
@@ -598,7 +578,7 @@ async def autospin(
     if budget is not None and budget < bet:
         await send_error(interaction, "Your budget must cover at least one spin.")
         return
-    coins = get_balance(user_id)[0]
+    coins = get_coins(user_id)
     if coins < bet:
         await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(coins)}")
         return
@@ -649,14 +629,17 @@ async def captain_role_task():
     await remove_expired_captain_roles()
 
 
-class CaptainView(discord.ui.View):
-    """Confirms spending a pirate token. Only the user can see it."""
+class CaptainView(PanelView):
+    """Confirms spending a pirate token. Only the user can press it."""
 
-    def __init__(self):
-        super().__init__(timeout=600)
+    def __init__(self, interaction):
+        super().__init__(600, interaction)
 
-    async def on_error(self, interaction, error, item):
-        await report_error(interaction, error)
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.interaction.user.id:
+            return True
+        await send_error(interaction, "That isn't your pirate token. See yours with `/captain`.")
+        return False
 
     @discord.ui.button(label="Unlock for 1 pirate token", emoji="🏴‍☠️", style=discord.ButtonStyle.success)
     async def unlock_button(self, interaction, button):
@@ -704,25 +687,23 @@ async def captain(interaction: discord.Interaction):
     user = interaction.user
     can_unlock = get_pirate_tokens(user.id) and not is_captain(user.id)
     await interaction.response.send_message(
-        embed=build_captain_embed(user), ephemeral=True, **({"view": CaptainView()} if can_unlock else {})
+        embed=build_captain_embed(user), **({"view": CaptainView(interaction)} if can_unlock else {})
     )
     await give_captain_role(interaction)  # If it's missing here
 
 
-@bot.command(name="testtoken")
-async def testtoken(ctx):
+@bot.command(name="forcetoken")
+@admin_only()
+async def forcetoken(ctx):
     """Hidden: the next spin finds a real pirate token."""
-    if ctx.author.id not in ALLOWED_USERS:
-        return
     forced_tokens.add(ctx.author.id)
     await ctx.send("🏴‍☠️ Your next spin will find a pirate token, or the jackpot if you're a captain.", delete_after=10)
 
 
 @bot.command(name="removetoken")
+@admin_only()
 async def removetoken(ctx):
-    """Hidden: undo !testtoken by removing your own tokens and Captain mode."""
-    if ctx.author.id not in ALLOWED_USERS:
-        return
+    """Hidden: undo !forcetoken by removing your own tokens and Captain mode."""
     forced_tokens.discard(ctx.author.id)
     reset_pirate(ctx.author.id)
     await remove_expired_captain_roles()
