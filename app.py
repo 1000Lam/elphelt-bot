@@ -59,6 +59,7 @@ async def on_app_command_error(interaction, error):
 
 @bot.event
 async def setup_hook():  # Runs once; on_ready runs again after reconnecting
+    blackjack.refund_interrupted_games()
     if importlib.util.find_spec("skyfusion_link"):  # Optional private module
         try:
             await bot.load_extension("skyfusion_link")

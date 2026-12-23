@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 
 from core import bot, fmt, progress_bar, send_error, user_embed
-from database import load_data, save_data, transaction
+from database import delete_data, find_data, load_data, save_data, transaction
 from features.economy import get_coins, update_balance
 
 CARD_BACK = "🎴"
@@ -52,6 +52,33 @@ def record_blackjack_stats(user_id, bet, result, profit):
 
     stats["history"] = stats["history"][-5:]
     save_data(f"blackjack:{user_id}", stats)
+
+
+def place_bet(game_id, user_id, bet):
+    """Take the bet, and save it until the game is settled. Returns False if they can't afford it."""
+    with transaction():
+        if not update_balance(user_id, -bet):
+            return False
+        save_data(f"blackjack_bet:{game_id}", {"user_id": user_id, "bet": bet})
+        return True
+
+
+def refund_bet(game_id):
+    """Return the bet of an unsettled game. Returns False if it was already settled or refunded."""
+    with transaction():
+        saved = load_data(f"blackjack_bet:{game_id}")
+        if not saved:
+            return False
+        delete_data(f"blackjack_bet:{game_id}")
+        update_balance(saved["user_id"], saved["bet"])
+        return True
+
+
+def refund_interrupted_games():
+    """Return bets from games that were cut off when the bot stopped. Only call before games can start."""
+    refunded = sum(refund_bet(game_id) for game_id in find_data("blackjack_bet:"))
+    if refunded:
+        print(f"✅ Refunded {refunded} interrupted blackjack games")
 
 
 def draw_card():
@@ -103,7 +130,7 @@ class BlackjackView(discord.ui.View):
 
 
 class BlackjackGame:
-    """One game. The bet must already be deducted."""
+    """One game. The bet must already be placed."""
 
     def __init__(self, interaction, bet):
         self.interaction = interaction
@@ -150,6 +177,7 @@ class BlackjackGame:
             "loss": (0, -self.bet),
         }[result]
         with transaction():
+            delete_data(f"blackjack_bet:{self.interaction.id}")
             update_balance(self.user.id, payout)
             record_blackjack_stats(self.user.id, self.bet, "win" if result == "blackjack" else result, self.profit)
         self.settled = True
@@ -251,7 +279,7 @@ class BlackjackGame:
 @app_commands.guild_only()
 async def blackjack(interaction: discord.Interaction, bet: app_commands.Range[int, 1]):
     user_id = interaction.user.id
-    if not update_balance(user_id, -bet):
+    if not place_bet(interaction.id, user_id, bet):
         await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(get_coins(user_id))}")
         return
 
@@ -261,8 +289,7 @@ async def blackjack(interaction: discord.Interaction, bet: app_commands.Range[in
         await game.play()
     except Exception:
         traceback.print_exc()
-        if not game.settled:
-            update_balance(user_id, bet)
+        if refund_bet(interaction.id):
             await send_error(interaction, f"The game was interrupted. Your bet of 🪙 {fmt(bet)} has been returned.")
 
 
