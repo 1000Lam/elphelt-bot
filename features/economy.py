@@ -3,7 +3,7 @@ import time
 
 import discord
 
-from core import admin_only, bot, error_embed, fmt, ranking_lines, user_embed
+from core import admin_only, bot, error_embed, fmt, ranking_lines, ranking_position, user_embed
 from database import db, transaction
 
 START_COINS = 2500
@@ -38,6 +38,11 @@ def get_balance(user_id):
 
 def get_coins(user_id):
     return get_wallet(user_id)["coins"]
+
+
+def not_enough_coins(user_id):
+    """Error text for a bet they can't afford."""
+    return f"You don't have enough coins! Your balance: 🪙 {fmt(get_coins(user_id))}"
 
 
 def get_pirate_tokens(user_id):
@@ -145,9 +150,9 @@ async def leaderboard(interaction: discord.Interaction):
         or "Nobody is here yet. Claim your first coins with `/daily`!",
         color=discord.Color.gold()
     )
-    for i, (user, coins, _) in enumerate(ranking):
-        if user.id == interaction.user.id:
-            embed.set_footer(text=f"You are #{i + 1} with {fmt(coins)} coins")
+    position = ranking_position([user for user, _, _ in ranking], interaction.user.id)
+    if position:
+        embed.set_footer(text=f"You are #{position} with {fmt(ranking[position - 1][1])} coins")
     await interaction.response.send_message(embed=embed)
 
 

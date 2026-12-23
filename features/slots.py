@@ -16,7 +16,8 @@ from core import (
 from database import delete_data, find_data, save_data
 from features.achievements import get_or_create_role
 from features.economy import (
-    captain_until, get_coins, get_pirate_tokens, is_captain, reset_pirate, unlock_captain, update_balance
+    captain_until, get_coins, get_pirate_tokens, is_captain, not_enough_coins, reset_pirate, unlock_captain,
+    update_balance
 )
 from features.help import command_mention
 
@@ -247,35 +248,45 @@ class SlotRun:
 
     def auto_embed(self, notice=None):
         """An auto spin's summary, so far or final."""
-        color = discord.Color.gold()
-        text = f"{progress_bar(self.done, self.spins)}  **{fmt(self.done)}** / {fmt(self.spins)} spins"
+        icon, color = (
+            ("📈", discord.Color.green()) if self.profit > 0
+            else ("📉", discord.Color.red()) if self.profit < 0
+            else ("🪙", discord.Color.gold())
+        )
+        lines = [notice, ""] if notice else []
         if self.finished:
-            text = f"**{self.finished}**\n{text}"
-            if self.profit:
-                color = discord.Color.green() if self.profit > 0 else discord.Color.red()
-        else:
-            text += f"\nDone <t:{int(time.time() + (self.spins - self.done) * SPIN_DELAY)}:R>"
-            if self.reminder:
-                text += "  ·  🔔 I'll message you"
-            text += (
-                f"\n\n-# Runs in the background. Check on it with {command_mention('autospin')}, "
-                f"and keep playing with {command_mention('slots')}."
-            )
-        if notice:
-            text = f"{notice}\n\n{text}"
+            lines.append(f"**{self.finished}**")
+        lines += [
+            f"## {icon} {self.profit:+,} coins",
+            f"{progress_bar(self.done, self.spins)}  **{self.done * 100 // self.spins}%**  ·  "
+            f"{fmt(self.done)} / {fmt(self.spins)} spins",
+        ]
+        if not self.finished:
+            end = int(time.time() + (self.spins - self.done) * SPIN_DELAY)
+            lines.append(f"⏳ Done <t:{end}:R>" + ("  ·  🔔 I'll message you" if self.reminder else ""))
+            if self.reels:
+                lines.append(f"\n🎰 Latest spin:  {' ┃ '.join(self.reels)}")
 
-        embed = user_embed(self.user, "🎰 Auto spin", text, color)
-        embed.add_field(name="Bet", value=f"🪙 {fmt(self.bet)}", inline=True)
-        embed.add_field(name="Profit", value=f"🪙 **{self.profit:+,}**", inline=True)
+        embed = user_embed(
+            self.user, "🎰 Auto spin results" if self.finished else "🎰 Auto spin", "\n".join(lines), color
+        )
+        embed.add_field(name="Bet per spin", value=f"🪙 {fmt(self.bet)}", inline=True)
         embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(self.user.id))}", inline=True)
         if self.budget is not None:
             embed.add_field(name="Budget left", value=f"🪙 {fmt(self.budget + self.profit)}", inline=True)
         if self.done:
+            total_bet = self.done * self.bet
             embed.add_field(name="Best win", value=f"🪙 {fmt(self.best_win)}", inline=True)
-            embed.add_field(name="Last 10 spins", value=" ".join(self.history), inline=False)
+            embed.add_field(
+                name="Total bet", value=f"🪙 {fmt(total_bet)}\n{(total_bet + self.profit) / total_bet:.0%} came back",
+                inline=True
+            )
+            embed.add_field(name=f"Last {len(self.history)} spins", value=" ".join(self.history), inline=False)
             if self.skip_summary and not self.finished:
                 embed.add_field(name=self.skip_title, value=self.skip_summary, inline=False)
             embed.add_field(name="Results", value=self.summary(), inline=False)
+        if not self.finished:
+            embed.set_footer(text="Runs in the background. Check on it with /autospin, and keep playing with /slots.")
         return embed
 
     async def announce_tokens(self):
@@ -382,9 +393,8 @@ class SpinView(PanelView):
         """Pay for a spin and show it. Auto spins aren't affected."""
         if interaction.user.id != self.user.id:
             raise ValueError("That isn't your slot machine. Start your own with `/slots`.")
-        coins = get_coins(self.user.id)
-        if coins < self.bet:
-            raise ValueError(f"You don't have enough coins! Your balance: 🪙 {fmt(coins)}")
+        if get_coins(self.user.id) < self.bet:
+            raise ValueError(not_enough_coins(self.user.id))
 
         self.set_spinning(True)
         run = SlotRun(self.user, interaction.channel, self.bet, 1)
@@ -578,9 +588,8 @@ async def autospin(
     if budget is not None and budget < bet:
         await send_error(interaction, "Your budget must cover at least one spin.")
         return
-    coins = get_coins(user_id)
-    if coins < bet:
-        await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(coins)}")
+    if get_coins(user_id) < bet:
+        await send_error(interaction, not_enough_coins(user_id))
         return
 
     run = SlotRun(interaction.user, interaction.channel, bet, spins, budget)

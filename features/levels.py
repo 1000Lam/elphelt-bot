@@ -8,7 +8,7 @@ from discord.ext import tasks
 
 from core import (
     ALLOWED_SERVER_IDS, UTC_PLUS_7, allowed_voice_channels, bot, can_hear, check_allowed_server, fmt, progress_bar,
-    quietly, ranking_lines, send_error, user_embed
+    quietly, ranking_lines, ranking_position, send_error, user_embed
 )
 from database import db, transaction
 from features.economy import get_coins, update_balance
@@ -161,7 +161,7 @@ async def rank(interaction: discord.Interaction, member: discord.Member = None):
         return
 
     level, level_xp, needed = level_progress(get_xp(member.id))
-    position = next((i for i, (user, _) in enumerate(level_ranking(interaction.guild), 1) if user.id == member.id), None)
+    position = ranking_position([user for user, _ in level_ranking(interaction.guild)], member.id)
     embed = user_embed(
         member, f"⭐ Level {level}",
         f"{progress_bar(level_xp, needed)} **{fmt(level_xp)} / {fmt(needed)}** XP to level {level + 1}",
@@ -202,9 +202,9 @@ async def levels(interaction: discord.Interaction):
         description=ranking_lines(entries) or "Nobody has XP yet. Start chatting or join a voice channel with a friend!",
         color=discord.Color.gold()
     )
-    for i, (member, xp) in enumerate(ranking):
-        if member.id == interaction.user.id:
-            embed.set_footer(text=f"You are #{i + 1} at level {level_progress(xp)[0]}")
+    position = ranking_position([member for member, _ in ranking], interaction.user.id)
+    if position:
+        embed.set_footer(text=f"You are #{position} at level {level_progress(ranking[position - 1][1])[0]}")
     await interaction.response.send_message(embed=embed)
 
 

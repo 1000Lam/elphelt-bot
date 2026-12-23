@@ -154,6 +154,11 @@ def ranking_lines(entries):
     )
 
 
+def ranking_position(users, user_id):
+    """Their place in a ranking, starting at 1, or None."""
+    return next((i for i, user in enumerate(users, start=1) if user.id == user_id), None)
+
+
 def allowed_voice_channels():
     """Voice and stage channels in the allowed servers, without the AFK channels."""
     for guild in bot.guilds:

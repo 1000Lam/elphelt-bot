@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import CATEGORY_IDS, UTC_PLUS_7, bot, check_allowed_server, error_embed, quietly, send_error
+from core import CATEGORY_IDS, UTC_PLUS_7, bot, check_allowed_server, error_embed, quietly, report_error, send_error
 from database import load_data, save_data
 
 PERSISTENT_VC_NAME = "╰-₊˚ʚ-♡"
@@ -94,18 +94,15 @@ async def edit_vc(channel, **changes):
 
 
 async def report_panel_error(interaction, error):
-    if isinstance(error, ValueError):
-        text = str(error)
-    elif isinstance(error, discord.Forbidden):
+    if isinstance(error, discord.Forbidden):
         text = "I don't have permission to do that. I need Manage Channels, Manage Roles and Connect."
     elif isinstance(error, discord.NotFound):
         text = "That voice channel no longer exists. Run `/tempvc` to make a new one."
     elif isinstance(error, asyncio.TimeoutError):
         text = "Discord is rate limiting me. Please try again in a few minutes."
     else:
-        print(f"/tempvc error: {error!r}")
-        text = "Something went wrong. Please try again."
-
+        await report_error(interaction, error)
+        return
     await send_error(interaction, text)
 
 

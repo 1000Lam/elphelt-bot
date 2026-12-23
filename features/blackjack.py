@@ -8,7 +8,7 @@ from discord import app_commands
 
 from core import bot, fmt, progress_bar, send_error, user_embed
 from database import delete_data, find_data, load_data, save_data, transaction
-from features.economy import get_coins, update_balance
+from features.economy import get_coins, not_enough_coins, update_balance
 
 CARD_BACK = "🎴"
 CARD_DELAY = 0.8  # Seconds between steps, to stay under the edit limit
@@ -280,7 +280,7 @@ class BlackjackGame:
 async def blackjack(interaction: discord.Interaction, bet: app_commands.Range[int, 1]):
     user_id = interaction.user.id
     if not place_bet(interaction.id, user_id, bet):
-        await send_error(interaction, f"You don't have enough coins! Your balance: 🪙 {fmt(get_coins(user_id))}")
+        await send_error(interaction, not_enough_coins(user_id))
         return
 
     game = BlackjackGame(interaction, bet)
