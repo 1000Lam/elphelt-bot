@@ -69,6 +69,7 @@ BAIT_PRICE = 10  # Each. Barely worth it in the Pond, and better in the other pl
 BAIT_PACKS = (25, 100)
 CATCH_TIME = 60  # Seconds per catch
 TRIP_CATCHES = 480  # 8 hours
+RECENT_CATCHES = 10  # Shown on a trip
 VIEW_TIMEOUT = 600
 
 
@@ -147,6 +148,7 @@ def catch_fish(user_id, angler):
     trip["done"] += 1
     trip["coins"] += coins
     trip["found"][name] = trip["found"].get(name, 0) + 1
+    trip["recent"] = [*trip.get("recent", []), name][-RECENT_CATCHES:]
     if not trip["best"] or coins > trip["best"][2]:
         trip["best"] = [name, kg, coins]
     if not times:
@@ -166,6 +168,7 @@ def start_trip(user_id, channel_id):
             "place": angler["place"], "start": time.time(), "channel_id": channel_id, "reminder": False,
             "done": 0, "coins": 0, "reward": 0,
             "found": {},  # Fish -> amount
+            "recent": [],  # The latest fish, oldest first
             "best": None,  # [fish, kg, coins]
             "new": [],  # Fish they never caught before
         }
@@ -292,7 +295,21 @@ def fish_text(place, name):
 
 def best_text(trip):
     name, kg, coins = trip["best"]
-    return f"🏆 Best: {fish_text(trip['place'], name)}, {kg:,g} kg, worth 🪙 {fmt(coins)}"
+    return f"{fish_text(trip['place'], name)}\n{kg:,g} kg  ·  🪙 {fmt(coins)}"
+
+
+def catches_text(trip):
+    """How many of each fish they caught, the rarest first."""
+    fish = reversed(PLACES[trip["place"]]["fish"])
+    return "\n".join(f"{fish_text(trip['place'], name)}  ×{fmt(trip['found'][name])}"
+                     for name in fish if name in trip["found"])
+
+
+def trip_color(trip):
+    """The color of their best catch."""
+    if not trip["best"]:
+        return discord.Color.blue()
+    return RARITIES[PLACES[trip["place"]]["fish"][trip["best"][0]][1]][2]
 
 
 def extra_lines(trip):
@@ -305,60 +322,73 @@ def extra_lines(trip):
     return lines
 
 
-def menu_text(angler):
-    """What they can do before a trip."""
-    amount, coins = bag_totals(angler)
-    total = sum(len(data["fish"]) for data in PLACES.values())
-    lines = [
-        f"🚤 **Start trip**: a catch every minute for {TRIP_CATCHES * CATCH_TIME // 3600} hours, even while you're offline",
-        "🛒 **Shop**: bait and rods for more luck, and boats to new places",
-        f"🪙 **Sell all**: {f'{fmt(amount)} fish worth {fmt(coins)}' if amount else 'your bag is empty'}",
-        f"📖 **Collection**: {len(angler['caught'])} / {total} found, with a reward for each place",
-        "🗺️ **Place**: pick where to go below",
-    ]
-    last = angler["last_trip"]
-    if last:
-        lines += ["", f"**Last trip**: {fmt(last['done'])} fish worth 🪙 {fmt(last['coins'])}", best_text(last)]
-    return "\n".join(lines)
-
-
 def trip_text(angler):
     """How the current trip is going."""
     trip = angler["trip"]
     end = int(trip["start"] + TRIP_CATCHES * CATCH_TIME)
     lines = [
-        f"{progress_bar(trip['done'], TRIP_CATCHES)}  **{fmt(trip['done'])}** / {fmt(TRIP_CATCHES)} fish",
-        f"Back <t:{end}:R>" + ("  ·  🔔 I'll message you" if trip["reminder"] else ""),
-        "",
-        f"🪙 Caught this trip: worth **{fmt(trip['coins'])}**",
+        f"## 🪙 {fmt(trip['coins'])} coins of fish",
+        f"{progress_bar(trip['done'], TRIP_CATCHES)}  **{trip['done'] * 100 // TRIP_CATCHES}%**  ·  "
+        f"{fmt(trip['done'])} / {fmt(TRIP_CATCHES)} catches",
+        f"⏳ Back <t:{end}:R>" + ("  ·  🔔 I'll message you" if trip["reminder"] else ""),
     ]
-    if trip["best"]:
-        lines.append(best_text(trip))
-    lines += extra_lines(trip)
-    if not angler["bait"]:
-        lines.append("🪱 No bait. Buy some in the shop for more luck")
-    elif angler["bait"] >= catches_left(angler):
-        lines.append("🪱 Enough bait for the whole trip")
-    else:
-        runs_out = int(trip["start"] + (trip["done"] + angler["bait"]) * CATCH_TIME)
-        lines.append(f"🪱 Bait runs out <t:{runs_out}:R>")
-    lines.append("\n-# Anything you buy works from your next catch. End trip brings you back early, with all your fish.")
-    return "\n".join(lines)
+    recent = trip.get("recent")  # Missing in trips from before it was saved
+    if recent:
+        lines.append(f"\n🎣 Latest catch:  {fish_text(trip['place'], recent[-1])}")
+    return "\n".join(lines + extra_lines(trip))
+
+
+def bait_text(angler):
+    """Their bait, and how long it lasts on a trip."""
+    trip, bait = angler["trip"], angler["bait"]
+    if not bait:
+        return "🪱 None\nGet some in the shop"
+    if not trip:
+        return f"🪱 {fmt(bait)}"
+    if bait >= catches_left(angler):
+        return f"🪱 {fmt(bait)}\nLasts the whole trip"
+    runs_out = int(trip["start"] + (trip["done"] + bait) * CATCH_TIME)
+    return f"🪱 {fmt(bait)}\nRuns out <t:{runs_out}:R>"
 
 
 def main_embed(user, angler, notice=None):
     """The menu, or the current trip."""
+    trip, last = angler["trip"], angler["last_trip"]
     place = current_place(angler)
-    text = trip_text(angler) if angler["trip"] else menu_text(angler)
+    data = PLACES[place]
+    text = trip_text(angler) if trip else (
+        f"Catch a fish every minute for {TRIP_CATCHES * CATCH_TIME // 3600} hours, even while you're offline.\n"
+        "Pick a place below, then press **Start trip**."
+    )
     embed = user_embed(
-        user, f"{'🌊 Out fishing' if angler['trip'] else '🎣 Fishing trip'}  ·  {PLACES[place]['emoji']} {place}",
-        f"{notice}\n\n{text}" if notice else text, discord.Color.blue()
+        user, f"{'🌊 Out fishing' if trip else '🎣 Fishing trip'}  ·  {data['emoji']} {place}",
+        f"{notice}\n\n{text}" if notice else text, trip_color(trip) if trip else discord.Color.blue()
     )
     amount, coins = bag_totals(angler)
     rod, _, luck = RODS[angler["rod"]]
+    found = sum(name in angler["caught"] for name in data["fish"])
+    reward = "✅ Reward paid" if place in angler["rewards"] else f"Reward: 🪙 {fmt(data['reward'])}"
     embed.add_field(name="Rod", value=f"{rod}\n+{luck - 1:.0%} luck", inline=True)
-    embed.add_field(name="Bait", value=f"🪱 {fmt(angler['bait'])}", inline=True)
-    embed.add_field(name="Bag", value=f"{fmt(amount)} fish\n🪙 {fmt(coins)}", inline=True)
+    embed.add_field(name="Bait", value=bait_text(angler), inline=True)
+    embed.add_field(name="Bag", value=f"{fmt(amount)} fish\n🪙 {fmt(coins)}" if amount else "Empty", inline=True)
+    embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
+    embed.add_field(name=f"{place} collection", value=f"{found} / {len(data['fish'])} found\n{reward}", inline=True)
+    if trip:
+        if trip["best"]:
+            embed.add_field(name="Best catch", value=best_text(trip), inline=True)
+            recent = trip.get("recent", [])
+            if len(recent) > 1:
+                embed.add_field(
+                    name=f"Last {len(recent)} catches", value=" ".join(data["fish"][name][0] for name in recent),
+                    inline=False
+                )
+            embed.add_field(name="Catches", value=catches_text(trip), inline=False)
+        embed.set_footer(text="Anything you buy works from your next catch. Ending early keeps all your fish.")
+    elif last:
+        embed.add_field(
+            name=f"Last trip  ·  {PLACES[last['place']]['emoji']} {last['place']}",
+            value=f"{fmt(last['done'])} fish worth 🪙 {fmt(last['coins'])}\n🏆 {best_text(last)}", inline=False
+        )
     return embed
 
 
@@ -366,15 +396,14 @@ def result_embed(user, trip):
     """A finished trip, for everyone to see."""
     place = trip["place"]
     minutes = trip["done"] * CATCH_TIME // 60
-    lines = [
-        f"**{fmt(trip['done'])}** fish worth 🪙 **{fmt(trip['coins'])}** in {minutes // 60}h {minutes % 60}m",
-        best_text(trip), *extra_lines(trip)
-    ]
-    color = RARITIES[PLACES[place]["fish"][trip["best"][0]][1]][2]
-    embed = user_embed(user, f"🎣 Trip finished  ·  {PLACES[place]['emoji']} {place}", "\n".join(lines), color)
-    catches = [f"{fish_text(place, name)}  ×{fmt(trip['found'][name])}"
-               for name in reversed(PLACES[place]["fish"]) if name in trip["found"]]
-    embed.add_field(name="Catches", value="\n".join(catches), inline=False)
+    embed = user_embed(
+        user, f"🎣 Fishing trip results  ·  {PLACES[place]['emoji']} {place}",
+        "\n".join([f"## 🪙 {fmt(trip['coins'])} coins of fish", *extra_lines(trip)]), trip_color(trip)
+    )
+    embed.add_field(name="Caught", value=f"{fmt(trip['done'])} fish", inline=True)
+    embed.add_field(name="Time", value=f"{minutes // 60}h {minutes % 60}m", inline=True)
+    embed.add_field(name="Best catch", value=best_text(trip), inline=True)
+    embed.add_field(name="Catches", value=catches_text(trip), inline=False)
     return embed
 
 
