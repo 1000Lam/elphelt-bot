@@ -21,17 +21,17 @@ from features.economy import (
 )
 from features.help import command_mention
 
-SYMBOLS = {  # Symbol -> (weight out of 100, payout for three)
-    "🍒": (30, 6),
-    "🍋": (25, 10),
-    "🍇": (20, 15),
-    "🔔": (13, 50),
-    "💎": (8, 200),
-    "7️⃣": (4, 1000),
-}  # Two of a kind returns half the bet. Players get back 96% on average
+SYMBOLS = {  # Symbol -> (stops out of 64 on each reel, payout for three), like a real 3-reel machine
+    "🍒": (28, 2),
+    "🍋": (16, 5),
+    "🍇": (10, 15),
+    "🔔": (5, 75),
+    "💎": (3, 300),
+    "7️⃣": (2, 10_000),
+}  # Two of a kind returns half the bet. Players get back 95% on average
 WINS = {symbol * 3: payout for symbol, (_, payout) in SYMBOLS.items()}  # Name in the tally -> payout
 PIRATE_FLAG = "🏴‍☠️"  # Three of these is a pirate token, and returns the bet
-PIRATE_TOKEN_ODDS = 13_750  # 1 in this many spins at the bet below. Better odds let captains profit from slots
+PIRATE_TOKEN_ODDS = 13_750  # 1 in this many spins at the bet below. Much better odds let captains profit from slots
 PIRATE_TOKEN_MAX_BET = 1000  # Higher bets don't improve the odds
 PIRATE_GIF = "https://klipy.com/gifs/pirate-shop-access-discord-fake-gift"
 MIN_BET = 5
@@ -43,7 +43,7 @@ REVEAL_DELAY = 0.8  # Seconds between reels on a single spin
 SKIP_SPINS = 10
 CAPTAIN_SKIP_SPINS = 100
 CAPTAIN_DAYS = 14
-CAPTAIN_JACKPOT = 500  # Times the bet, when a captain finds a token. Captains get back up to 99.7% with it
+CAPTAIN_JACKPOT = 500  # Times the bet, when a captain finds a token. Captains get back up to 98.7% with it
 CAPTAIN_ROLE = "Slots Pirate Token"
 SPIN_AGAIN_TIMEOUT = 600  # Seconds until the buttons on a single spin disappear
 INTERACTION_LIFETIME = 840  # Discord only allows private replies for 15 minutes after a command or click
@@ -54,7 +54,7 @@ forced_tokens = set()  # User IDs whose next spin finds a token, for testing
 
 
 def spin_reels():
-    return random.choices(list(SYMBOLS), weights=[weight for weight, _ in SYMBOLS.values()], k=3)
+    return random.choices(list(SYMBOLS), weights=[stops for stops, _ in SYMBOLS.values()], k=3)
 
 
 def token_odds(bet):
@@ -72,6 +72,12 @@ def spin_result(reels):
     if count == 1:
         return "loss", 0
     return (symbol * 3, WINS[symbol * 3]) if count == 3 else ("pair", 0.5)
+
+
+def win_odds(symbol):
+    """Three of this symbol come up 1 in this many spins."""
+    total = sum(stops for stops, _ in SYMBOLS.values())
+    return round((total / SYMBOLS[symbol][0]) ** 3)
 
 
 SAVED_FIELDS = (
@@ -223,7 +229,7 @@ class SlotRun:
                     else f"You found a pirate token. Use it with {command_mention('captain')}."
                 )
             elif multiplier > 1:
-                result = f"**Three {symbol}** pays **{multiplier}×**"
+                result = f"**Three {symbol}** pays **{fmt(multiplier)}×**"
                 color = discord.Color.green()
             elif multiplier:
                 result = f"**Pair of {symbol}** returns half your bet"
@@ -366,7 +372,10 @@ class SlotRun:
 
 
 def build_paytable_embed(user, bet=None):
-    lines = [f"{name}  **{payout}×**" for name, payout in reversed(WINS.items())]
+    lines = [
+        f"{symbol * 3}  **{fmt(payout)}×**  ·  1 in {fmt(win_odds(symbol))}"
+        for symbol, (_, payout) in reversed(SYMBOLS.items())
+    ]
     lines.append("\nAny pair returns half your bet")
     odds = f"1 in {fmt(token_odds(bet))} at your bet" if bet else (
         f"1 in {fmt(token_odds(100))} at 100 coins, up to 1 in {fmt(token_odds(PIRATE_TOKEN_MAX_BET))} "
