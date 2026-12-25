@@ -60,7 +60,7 @@ You need Python 3.11 or newer. For music, also install [FFmpeg](https://ffmpeg.o
 To copy an ID for `.env`, turn on Developer Mode in Discord's settings, then right-click the server, category or user.
 
 # Notes
-- `app.py` starts the bot, `core.py` has the settings and shared helpers, and each feature has its own file in `features`.
+- `app.py` starts the bot and waits for the internet if needed, `core.py` has the settings and shared helpers, and each feature has its own file in `features`.
 - Coins, stats, stocks and levels are saved in `bot.db` next to `app.py`. To back it up, stop the bot and copy the file. Data from older versions (`.json` files and `levels.db`) is imported the first time the bot starts.
 - `voice_fix.py` makes voice work with discord.py 2.7.1, which is why `requirements.txt` asks for that exact version.
 - You are responsible for following the terms of the sites you play music from.

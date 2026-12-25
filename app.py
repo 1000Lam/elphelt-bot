@@ -1,9 +1,12 @@
 """Elphelt bot. Run this file to start it."""
+import asyncio
 import importlib
 import importlib.util
 import threading
 import traceback
 
+import aiohttp
+import discord
 from discord.ext import commands
 
 import voice_fix
@@ -12,6 +15,29 @@ from core import ALLOWED_USERS, TOKEN, bot, error_embed, report_error
 from features import achievements, blackjack, economy, fishing, help, levels, music, slots, status, stocks, tempvc
 
 voice_fix.apply()  # Must run before joining a voice channel
+RETRY_DELAY = 5  # Seconds between tries when Discord can't be reached on startup
+
+
+def wait_for_internet():
+    """Repeat failed requests until the bot has logged in. After that, discord.py reconnects by itself."""
+    request = bot.http.request
+
+    async def patient_request(*args, **kwargs):
+        waiting = False
+        while True:
+            try:
+                result = await request(*args, **kwargs)
+            except (OSError, aiohttp.ClientError, asyncio.TimeoutError, discord.DiscordServerError) as error:
+                if not waiting:
+                    print(f"⏳ Can't reach Discord yet, trying again every {RETRY_DELAY} seconds: {error}")
+                waiting = True
+                await asyncio.sleep(RETRY_DELAY)
+            else:
+                if waiting:
+                    print("✅ Reached Discord")
+                return result
+
+    bot.http.request = patient_request
 
 
 @bot.event
@@ -70,6 +96,7 @@ async def setup_hook():  # Runs once; on_ready runs again after reconnecting
         threading.Thread(target=importlib.import_module, args=("yt_dlp",), daemon=True).start()  # Faster first /play
     help.command_ids.update({command.name: command.id for command in await bot.tree.sync()})
     print("✅ Slash commands synced")
+    del bot.http.request  # Back to normal, see wait_for_internet()
 
 
 @bot.event
@@ -86,4 +113,5 @@ async def on_ready():
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("❌ BOT_TOKEN is missing in .env.")
+    wait_for_internet()
     bot.run(TOKEN)
