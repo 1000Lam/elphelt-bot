@@ -7,8 +7,8 @@ from discord import app_commands
 from discord.ext import tasks
 
 from core import (
-    ALLOWED_SERVER_IDS, UTC_PLUS_7, allowed_voice_channels, bot, can_hear, check_allowed_server, fmt, progress_bar,
-    quietly, ranking_lines, ranking_position, send_error, user_embed
+    ALLOWED_SERVER_IDS, UTC_PLUS_7, add_stats, allowed_voice_channels, bot, can_hear, check_allowed_server, fmt,
+    progress_text, quietly, ranking_embed, ranking_position, send_error, user_embed
 )
 from database import db, transaction
 from features.economy import get_coins, update_balance
@@ -135,6 +135,8 @@ def active_voice_members(channel):
 async def voice_xp_task():
     for channel in allowed_voice_channels():
         members = {member.id: member for member in active_voice_members(channel)}
+        if not members:
+            continue
         for user_id, level in add_xp(members, VOICE_XP).items():
             await announce_level_up(channel, members[user_id], level)
 
@@ -161,21 +163,22 @@ async def rank(interaction: discord.Interaction, member: discord.Member = None):
         return
 
     level, level_xp, needed = level_progress(get_xp(member.id))
-    position = ranking_position([user for user, _ in level_ranking(interaction.guild)], member.id)
+    position = ranking_position(level_ranking(interaction.guild), member.id)
     embed = user_embed(
-        member, f"⭐ Level {level}",
-        f"{progress_bar(level_xp, needed)} **{fmt(level_xp)} / {fmt(needed)}** XP to level {level + 1}",
+        member, "⭐ Rank", f"## Level {level}\n{progress_text(level_xp, needed, f'XP to level {level + 1}')}",
         discord.Color.gold()
     )
-    embed.add_field(name="🏅 Server rank", value=f"#{position}" if position else "Not ranked yet", inline=True)
-    embed.add_field(name="💼 Full salary", value=f"🪙 {fmt(full_salary(level))} a day", inline=True)
+    add_stats(embed, {
+        "Server rank": f"🏅 #{position}" if position else "Not ranked yet",
+        "Full salary": f"🪙 {fmt(full_salary(level))} a day",
+    })
 
     if member.id == interaction.user.id:  # Pay is private
         today_xp = get_activity(member.id, activity_day())[0]
         embed.add_field(
             name="📅 Today's salary so far",
-            value=f"{progress_bar(today_xp, SALARY_FULL_XP)} 🪙 **{fmt(salary_for(level, today_xp))}**"
-                  f"  ·  {fmt(today_xp)} / {SALARY_FULL_XP} XP\nYou can claim it <t:{next_payday()}:R>.",
+            value=f"{progress_text(today_xp, SALARY_FULL_XP, 'XP')}\n"
+                  f"🪙 **{fmt(salary_for(level, today_xp))}**, ready to claim <t:{next_payday()}:R>",
             inline=False
         )
         yesterday_xp, claimed = get_activity(member.id, activity_day(1))
@@ -195,17 +198,11 @@ async def levels(interaction: discord.Interaction):
     if not await check_allowed_server(interaction):
         return
 
-    ranking = level_ranking(interaction.guild)
-    entries = [(member, f"Level {level_progress(xp)[0]}  ·  {fmt(xp)} XP") for member, xp in ranking[:10]]
-    embed = discord.Embed(
-        title="🌟 Highest levels",
-        description=ranking_lines(entries) or "Nobody has XP yet. Start chatting or join a voice channel with a friend!",
-        color=discord.Color.gold()
-    )
-    position = ranking_position([member for member, _ in ranking], interaction.user.id)
-    if position:
-        embed.set_footer(text=f"You are #{position} at level {level_progress(ranking[position - 1][1])[0]}")
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.send_message(embed=ranking_embed(
+        "🌟 Highest levels", level_ranking(interaction.guild),
+        lambda xp: f"Level {level_progress(xp)[0]}  ·  {fmt(xp)} XP", interaction.user,
+        "Nobody has XP yet. Start chatting or join a voice channel with a friend!"
+    ))
 
 
 @bot.tree.command(name="salary", description="Claim yesterday's salary, based on your level and activity 💼")
@@ -238,10 +235,10 @@ async def salary(interaction: discord.Interaction):
 
     embed = user_embed(
         interaction.user, "💼 Salary claimed!",
-        f"**Yesterday's activity**\n{progress_bar(day_xp, SALARY_FULL_XP)} {fmt(day_xp)} / {SALARY_FULL_XP} XP",
-        discord.Color.green()
+        f"## 🪙 +{fmt(pay)} coins\nYesterday: {progress_text(day_xp, SALARY_FULL_XP, 'XP')}", discord.Color.green()
     )
-    embed.add_field(name="You received", value=f"🪙 +{fmt(pay)}", inline=True)
-    embed.add_field(name=f"Level {level} full salary", value=f"🪙 {fmt(full_salary(level))}", inline=True)
-    embed.add_field(name="New balance", value=f"🪙 {fmt(get_coins(user_id))}", inline=True)
+    add_stats(embed, {
+        f"Level {level} full salary": f"🪙 {fmt(full_salary(level))}",
+        "Balance": f"🪙 {fmt(get_coins(user_id))}",
+    })
     await interaction.response.send_message(embed=embed)

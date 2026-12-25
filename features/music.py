@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import BASE_DIR, BaseView, bot, can_hear, error_embed, quietly, send_error, user_embed
+from core import BASE_DIR, BaseView, add_stats, bot, can_hear, error_embed, quietly, send_error, user_embed
 
 MUSIC_SITES = ("youtube.com", "youtu.be", "soundcloud.com")
 MAX_QUEUE = 50
@@ -53,6 +53,12 @@ def missing_music_parts():
     return missing + ([] if shutil.which("ffmpeg") else ["FFmpeg"])
 
 
+def format_length(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
 @dataclass
 class Track:
     title: str
@@ -83,11 +89,7 @@ class Track:
     def length(self):
         if self.live:
             return "🔴 Live"
-        if not self.duration:
-            return "Unknown"
-        minutes, seconds = divmod(int(self.duration), 60)
-        hours, minutes = divmod(minutes, 60)
-        return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+        return format_length(self.duration) if self.duration else "Unknown"
 
 
 def extract_info(target):
@@ -262,6 +264,8 @@ class MusicPlayer:
         self.current = None
         self.loop = False
         self.skipped = False
+        self.ends_at = None  # Clock time when the current song ends, if known
+        self.paused_at = None
         self.closed = False
         self.panel = None
         self.view = MusicView(self)
@@ -278,6 +282,26 @@ class MusicPlayer:
         self.queue.append(track)
         self.added.set()
 
+    def toggle_pause(self):
+        if self.voice.is_paused():
+            self.voice.resume()
+            if self.ends_at and self.paused_at:
+                self.ends_at += time.time() - self.paused_at
+            self.paused_at = None
+        else:
+            self.voice.pause()
+            self.paused_at = time.time()
+
+    def queue_text(self):
+        """The first songs of the queue, as many as fit in a field."""
+        lines = [f"`{i}` {track.link}  ·  {track.length}" for i, track in enumerate(self.queue[:5], start=1)]
+        while True:
+            hidden = len(self.queue) - len(lines)
+            text = "\n".join(lines + ([f"...and {hidden} more"] if hidden else []))
+            if len(text) <= 1024:
+                return text
+            lines.pop()
+
     def build_embed(self):
         track = self.current
         if not track:
@@ -293,17 +317,17 @@ class MusicPlayer:
             description=f"**{track.link}**",
             color=discord.Color.orange() if paused else discord.Color.green()
         )
-        embed.add_field(name="🎤 By", value=discord.utils.escape_markdown(track.uploader), inline=True)
-        embed.add_field(name="⏱️ Length", value=track.length, inline=True)
-        embed.add_field(name="🔁 Loop", value="On" if self.loop else "Off", inline=True)
+        ends = f"\nEnds <t:{int(self.ends_at)}:R>" if self.ends_at and not paused else ""
+        add_stats(embed, {
+            "By": discord.utils.escape_markdown(track.uploader),
+            "Length": track.length + ends,
+            "Loop": "🔁 On" if self.loop else "Off",
+        })
         if self.queue:
-            lines = [f"`{i}` {t.link}  ·  {t.length}" for i, t in enumerate(self.queue[:5], start=1)]
-            if len(self.queue) > 5:
-                lines.append(f"...and {len(self.queue) - 5} more")
-            # Fit the field limit
-            while len("\n".join(lines)) > 1024:
-                lines.pop()
-            embed.add_field(name=f"📜 Up next ({len(self.queue)})", value="\n".join(lines) or "…", inline=False)
+            name = f"📜 Up next  ·  {len(self.queue)} {'song' if len(self.queue) == 1 else 'songs'}"
+            if all(song.duration and not song.live for song in self.queue):
+                name += f"  ·  {format_length(sum(song.duration for song in self.queue))}"
+            embed.add_field(name=name, value=self.queue_text(), inline=False)
         if track.thumbnail:
             embed.set_thumbnail(url=track.thumbnail)
         embed.set_footer(
@@ -388,6 +412,9 @@ class MusicPlayer:
             event_loop.call_soon_threadsafe(finished.set)
 
         self.voice.play(source, after=after)
+        track = self.current
+        self.ends_at = time.time() + track.duration if track.duration and not track.live else None
+        self.paused_at = None
         self.prefetch_task = asyncio.create_task(self.prefetch())
         await self.send_panel()
         await finished.wait()
@@ -397,7 +424,7 @@ class MusicPlayer:
         try:
             while True:
                 if not self.queue:
-                    self.current = None
+                    self.current = self.ends_at = None
                     self.added.clear()
                     await self.refresh_panel()
                     try:
@@ -407,6 +434,7 @@ class MusicPlayer:
                         break
 
                 self.current = self.queue.pop(0)
+                self.ends_at = None  # Known once it starts
                 while True:
                     try:
                         await self.play_once()
@@ -469,11 +497,7 @@ class MusicView(ListenerView):
 
     @discord.ui.button(label="Pause", emoji="⏸️", style=discord.ButtonStyle.primary)
     async def pause_button(self, interaction, button):
-        voice = self.player.voice
-        if voice.is_paused():
-            voice.resume()
-        else:
-            voice.pause()
+        self.player.toggle_pause()
         await self.update(interaction)
 
     @discord.ui.button(label="Skip", emoji="⏭️", style=discord.ButtonStyle.secondary)
@@ -643,9 +667,7 @@ async def play(interaction: discord.Interaction, song: app_commands.Range[str, 1
         interaction.user, "➕ Added to the queue" if position else "🎵 Loading your song...",
         f"**{track.link}**", discord.Color.green()
     )
-    embed.add_field(name="⏱️ Length", value=track.length, inline=True)
-    if position:
-        embed.add_field(name="📜 Position", value=f"#{position}", inline=True)
+    add_stats(embed, {"Length": track.length, "Position": f"#{position} in the queue" if position else None})
     if track.thumbnail:
         embed.set_thumbnail(url=track.thumbnail)
     await interaction.followup.send(embed=embed)

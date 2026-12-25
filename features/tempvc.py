@@ -7,7 +7,9 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import CATEGORY_IDS, UTC_PLUS_7, bot, check_allowed_server, error_embed, quietly, report_error, send_error
+from core import (
+    CATEGORY_IDS, UTC_PLUS_7, add_stats, bot, check_allowed_server, error_embed, quietly, report_error, send_error
+)
 from database import load_data, save_data
 
 PERSISTENT_VC_NAME = "╰-₊˚ʚ-♡"
@@ -192,8 +194,7 @@ class TempVCSetupView(TempVCPanel):
             description="Pick a size, customize it if you like, then press **Create**.",
             color=discord.Color.blurple()
         )
-        embed.add_field(name="Name", value=discord.utils.escape_markdown(self.name), inline=True)
-        embed.add_field(name="User limit", value=f"👥 {self.limit}", inline=True)
+        add_stats(embed, {"Name": discord.utils.escape_markdown(self.name), "User limit": f"👥 {self.limit}"})
         embed.set_footer(text="Empty channels are deleted automatically after 5 minutes.")
         return embed
 
@@ -267,12 +268,13 @@ class TempVCControlView(TempVCPanel):
     def build_embed(self, channel):
         embed = discord.Embed(
             title="🎤 Your voice channel is ready",
-            description=f"Join here: {channel.mention}",
+            description=f"## 🔊 {channel.mention}",
             color=discord.Color.orange() if self.locked else discord.Color.green()
         )
-        embed.add_field(name="Name", value=discord.utils.escape_markdown(channel.name), inline=True)
-        embed.add_field(name="User limit", value=f"👥 {channel.user_limit}", inline=True)
-        embed.add_field(name="Access", value="🔒 Locked" if self.locked else "🔓 Open", inline=True)
+        add_stats(embed, {
+            "User limit": f"👥 {channel.user_limit}",
+            "Access": "🔒 Locked" if self.locked else "🔓 Open",
+        })
         embed.set_footer(
             text="Run /tempvc any time to get this panel back.\n"
                  "Empty channels are deleted automatically after 5 minutes."

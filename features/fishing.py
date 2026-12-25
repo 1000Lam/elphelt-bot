@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from core import PanelView, bot, find_channel_and_user, fmt, post_result, progress_bar, user_embed
+from core import PanelView, add_stats, bot, find_channel_and_user, fmt, post_result, progress_text, user_embed
 from database import find_data, load_data, save_data, transaction
 from features.economy import get_coins, update_balance
 
@@ -328,8 +328,7 @@ def trip_text(angler):
     end = int(trip["start"] + TRIP_CATCHES * CATCH_TIME)
     lines = [
         f"## 🪙 {fmt(trip['coins'])} coins of fish",
-        f"{progress_bar(trip['done'], TRIP_CATCHES)}  **{trip['done'] * 100 // TRIP_CATCHES}%**  ·  "
-        f"{fmt(trip['done'])} / {fmt(TRIP_CATCHES)} catches",
+        progress_text(trip["done"], TRIP_CATCHES, "catches"),
         f"⏳ Back <t:{end}:R>" + ("  ·  🔔 I'll message you" if trip["reminder"] else ""),
     ]
     recent = trip.get("recent")  # Missing in trips from before it was saved
@@ -368,14 +367,16 @@ def main_embed(user, angler, notice=None):
     rod, _, luck = RODS[angler["rod"]]
     found = sum(name in angler["caught"] for name in data["fish"])
     reward = "✅ Reward paid" if place in angler["rewards"] else f"Reward: 🪙 {fmt(data['reward'])}"
-    embed.add_field(name="Rod", value=f"{rod}\n+{luck - 1:.0%} luck", inline=True)
-    embed.add_field(name="Bait", value=bait_text(angler), inline=True)
-    embed.add_field(name="Bag", value=f"{fmt(amount)} fish\n🪙 {fmt(coins)}" if amount else "Empty", inline=True)
-    embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
-    embed.add_field(name=f"{place} collection", value=f"{found} / {len(data['fish'])} found\n{reward}", inline=True)
+    add_stats(embed, {
+        "Rod": f"{rod}\n+{luck - 1:.0%} luck",
+        "Bait": bait_text(angler),
+        "Bag": f"{fmt(amount)} fish\n🪙 {fmt(coins)}" if amount else "Empty",
+        "Balance": f"🪙 {fmt(get_coins(user.id))}",
+        f"{place} collection": f"{found} / {len(data['fish'])} found\n{reward}",
+        "Best catch": best_text(trip) if trip and trip["best"] else None,
+    })
     if trip:
         if trip["best"]:
-            embed.add_field(name="Best catch", value=best_text(trip), inline=True)
             recent = trip.get("recent", [])
             if len(recent) > 1:
                 embed.add_field(
@@ -400,9 +401,11 @@ def result_embed(user, trip):
         user, f"🎣 Fishing trip results  ·  {PLACES[place]['emoji']} {place}",
         "\n".join([f"## 🪙 {fmt(trip['coins'])} coins of fish", *extra_lines(trip)]), trip_color(trip)
     )
-    embed.add_field(name="Caught", value=f"{fmt(trip['done'])} fish", inline=True)
-    embed.add_field(name="Time", value=f"{minutes // 60}h {minutes % 60}m", inline=True)
-    embed.add_field(name="Best catch", value=best_text(trip), inline=True)
+    add_stats(embed, {
+        "Caught": f"{fmt(trip['done'])} fish",
+        "Time": f"{minutes // 60}h {minutes % 60}m",
+        "Best catch": best_text(trip),
+    })
     embed.add_field(name="Catches", value=catches_text(trip), inline=False)
     return embed
 
@@ -420,9 +423,11 @@ def shop_embed(user, notice=None):
     for emoji, name, price, description in shop_items(angler).values():
         lines.append(f"{emoji} **{name}**  ·  🪙 {fmt(price)}\n-# {description}")
     embed = user_embed(user, "🛒 Fishing shop", "\n".join(lines), discord.Color.gold())
-    embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
-    embed.add_field(name="Rod", value=RODS[angler["rod"]][0], inline=True)
-    embed.add_field(name="Bait", value=f"🪱 {fmt(angler['bait'])}", inline=True)
+    add_stats(embed, {
+        "Balance": f"🪙 {fmt(get_coins(user.id))}",
+        "Rod": RODS[angler["rod"]][0],
+        "Bait": f"🪱 {fmt(angler['bait'])}",
+    })
     return embed
 
 
@@ -431,7 +436,7 @@ def collection_embed(user):
     total = sum(len(data["fish"]) for data in PLACES.values())
     embed = user_embed(
         user, "📖 Fish collection",
-        f"{progress_bar(len(caught), total)}  **{len(caught)}** / {total}\n"
+        f"{progress_text(len(caught), total, 'found')}\n"
         "Catch everything in a place for a one-time reward.", discord.Color.gold()
     )
     for place, data in PLACES.items():

@@ -2,7 +2,7 @@
 import discord
 from discord import app_commands
 
-from core import bot, fmt, progress_bar, user_embed
+from core import bot, fmt, progress_text, user_embed
 from features.blackjack import games_played, get_stats
 from features.economy import get_coins, richest_wallets
 
@@ -27,7 +27,7 @@ async def update_achievement_roles(guild, user, earned):
         if name in earned and role not in user.roles:
             await user.add_roles(role)
 
-    for name, wallet in zip(TOP_ROLES, richest_wallets()):
+    for name, wallet in zip(TOP_ROLES, richest_wallets(len(TOP_ROLES))):
         top_user_id = wallet["user_id"]
         role = await get_or_create_role(guild, name, discord.Color.blue())
         for member in list(role.members):
@@ -58,13 +58,13 @@ async def achievement(interaction: discord.Interaction):
                 earned.add(name)
                 lines.append(f"✅ **{name}**  ·  {fmt(goal)} {unit}")
             else:
-                lines.append(f"🔒 **{name}**\n{progress_bar(value, goal)} {fmt(value)} / {fmt(goal)} {unit}")
+                lines.append(f"🔒 **{name}**\n{progress_text(value, goal, unit)}")
         sections.append((title, "\n".join(lines)))
 
     total = len(GAME_ROLES) + len(MONEY_ROLES)
     embed = user_embed(
         interaction.user, "🏆 Achievements",
-        f"{progress_bar(len(earned), total)} **{len(earned)} / {total}** unlocked", discord.Color.gold()
+        progress_text(len(earned), total, "unlocked"), discord.Color.gold()
     )
     for title, text in sections:
         embed.add_field(name=title, value=text, inline=False)

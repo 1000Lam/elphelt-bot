@@ -6,7 +6,7 @@ import traceback
 import discord
 from discord import app_commands
 
-from core import bot, fmt, progress_bar, send_error, user_embed
+from core import BaseView, add_stats, bot, fmt, profit_look, progress_text, send_error, user_embed
 from database import delete_data, find_data, load_data, save_data, transaction
 from features.economy import get_coins, not_enough_coins, update_balance
 
@@ -95,7 +95,7 @@ def hand_total(hand):
     return total
 
 
-class BlackjackView(discord.ui.View):
+class BlackjackView(BaseView):
     """Buttons for one turn. `move` stays None if time runs out."""
 
     def __init__(self, player_id):
@@ -143,10 +143,10 @@ class BlackjackGame:
         self.user_hand = [draw_card(), draw_card()]
         self.dealer_hand = [draw_card(), draw_card()]
 
-        self.embed = user_embed(self.user, "🎰 Blackjack", color=discord.Color.gold())
+        self.embed = user_embed(self.user, "🃏 Blackjack", color=discord.Color.gold())
         self.embed.add_field(name="🃏 Your hand", value=CARD_BACK, inline=False)
         self.embed.add_field(name="🤵 Dealer's hand", value=CARD_BACK, inline=False)
-        self.embed.add_field(name="💰 Bet", value=f"🪙 {fmt(bet)}", inline=True)
+        self.embed.add_field(name="Bet", value=f"🪙 {fmt(bet)}", inline=True)
 
     def draw_table(self, user_shown, dealer_shown, user_backs=0, dealer_backs=0):
         """Show some cards face up, then some face down."""
@@ -188,9 +188,8 @@ class BlackjackGame:
         self.embed.color = {
             "loss": discord.Color.red(), "tie": discord.Color.blue()
         }.get(self.result, discord.Color.green())
-        self.embed.description = f"**{text}**"
-        self.embed.add_field(name="📊 Result", value=f"🪙 {self.profit:+,}", inline=True)
-        self.embed.add_field(name="💳 Balance", value=f"🪙 {fmt(self.new_balance)}", inline=True)
+        self.embed.description = f"## 🪙 {self.profit:+,} coins\n**{text}**"
+        add_stats(self.embed, {"Balance": f"🪙 {fmt(self.new_balance)}"})
         await self.message.edit(embed=self.embed, view=None)
 
     async def play(self):
@@ -304,20 +303,19 @@ async def blackjackstats(interaction: discord.Interaction):
         return
 
     profit = stats["money_won"] - stats["money_lost"]
+    icon, color = profit_look(profit)
     history = " ".join({"W": "🟢", "L": "🔴", "T": "🔵"}[game] for game in stats["history"])
 
     embed = user_embed(
         interaction.user, "📊 Blackjack stats",
-        f"**Win rate**\n{progress_bar(stats['wins'], total_games)} **{stats['wins'] / total_games:.1%}**"
-        f"  ·  Games played: {fmt(total_games)}",
-        discord.Color.green() if profit >= 0 else discord.Color.red()
+        f"## {icon} {profit:+,} coins\n{progress_text(stats['wins'], total_games, 'games won')}", color
     )
-    embed.add_field(name="🏆 Wins", value=fmt(stats["wins"]), inline=True)
-    embed.add_field(name="💔 Losses", value=fmt(stats["losses"]), inline=True)
-    embed.add_field(name="🤝 Ties", value=fmt(stats["ties"]), inline=True)
-    embed.add_field(name="💰 Won", value=f"🪙 {fmt(stats['money_won'])}", inline=True)
-    embed.add_field(name="💸 Lost", value=f"🪙 {fmt(stats['money_lost'])}", inline=True)
-    embed.add_field(name="💵 Profit", value=f"🪙 {profit:+,}", inline=True)
-    embed.add_field(name="📜 Last 5 games", value=history, inline=False)
-    embed.set_footer(text="🟢 Win  🔴 Loss  🔵 Tie")
+    add_stats(embed, {
+        "Wins": f"🟢 {fmt(stats['wins'])}",
+        "Losses": f"🔴 {fmt(stats['losses'])}",
+        "Ties": f"🔵 {fmt(stats['ties'])}",
+        "Coins won": f"🪙 {fmt(stats['money_won'])}",
+        "Coins lost": f"🪙 {fmt(stats['money_lost'])}",
+        "Last 5 games": history,
+    })
     await interaction.response.send_message(embed=embed)

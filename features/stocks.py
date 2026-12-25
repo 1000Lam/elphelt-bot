@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import tasks
 
-from core import BaseView, bot, error_embed, fmt, quietly, report_error, user_embed
+from core import BaseView, add_stats, bot, error_embed, fmt, profit_look, quietly, report_error, user_embed
 from database import db, load_data, save_data, transaction
 from features.economy import get_coins, update_balance
 
@@ -139,7 +139,7 @@ def build_stock_embed(user, stock, notice=None):
     icon, trend = price_trend(data)
 
     description = (
-        f"🪙 **{fmt(data['price'])}**  ·  {icon} {trend}\n"
+        f"## 🪙 {fmt(data['price'])}\n{icon} {trend}\n"
         f"{price_graph(data.get('history', [data['price']]))}"
         f"One bar per minute, newest on the right.\n{next_change_text()}"
     )
@@ -148,10 +148,11 @@ def build_stock_embed(user, stock, notice=None):
 
     color = {"🟢": discord.Color.green(), "🔴": discord.Color.red()}.get(icon, discord.Color.gold())
     embed = user_embed(user, f"📈 {stock}", description, color)
-    embed.add_field(
-        name="🎒 Your shares", value=holding_text(owned, data["price"], cost) if owned else "None yet", inline=True
-    )
-    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
+    coins = get_coins(user.id)
+    add_stats(embed, {
+        "Your shares": holding_text(owned, data["price"], cost) if owned else "None yet",
+        "Balance": f"🪙 {fmt(coins)}\nCan buy {fmt(coins // data['price'])}",
+    })
     embed.set_footer(text=f"Closes after {STOCK_PANEL_TIMEOUT} seconds without a click")
     return embed
 
@@ -161,15 +162,21 @@ def build_portfolio_embed(user):
     shares = db.execute("SELECT stock, amount, cost FROM shares WHERE user_id = ? ORDER BY rowid", (user.id,))
     embed = user_embed(user, "💼 Your stocks", color=discord.Color.gold())
     total = 0
+    profit = 0  # None if the cost of any stock is unknown
     for stock, amount, cost in shares.fetchall():
         if stock in stock_prices:
             price = stock_prices[stock]["price"]
             total += amount * price
+            profit = None if profit is None or cost is None else profit + amount * price - cost
             embed.add_field(name=stock, value=holding_text(amount, price, cost), inline=False)
     if not embed.fields:
         embed.description = "You don't own any stocks yet. Pick one from the menu to buy it."
-    embed.add_field(name="📈 Total value", value=f"🪙 {fmt(total)}", inline=True)
-    embed.add_field(name="💳 Your coins", value=f"🪙 {fmt(get_coins(user.id))}", inline=True)
+    else:
+        embed.description = f"## 🪙 {fmt(total)} coins of stocks"
+        if profit is not None:
+            icon, embed.color = profit_look(profit)
+            embed.description += f"\n{icon} Profit: **{profit:+,}**"
+    add_stats(embed, {"Balance": f"🪙 {fmt(get_coins(user.id))}"})
     return embed
 
 
@@ -258,13 +265,16 @@ def sell_stock(user, stock, amount_text):
 
 
 def build_trade_embed(user, title, trade):
-    embed = user_embed(user, title, f"**{fmt(trade.amount)}** × {trade.stock}", discord.Color.green())
-    embed.add_field(name="Price each", value=f"🪙 {fmt(trade.price)}", inline=True)
-    embed.add_field(name="Total", value=f"🪙 {trade.coins_change:+,}", inline=True)
-    embed.add_field(name="You now own", value=f"🎒 {fmt(trade.owned)}", inline=True)
-    if trade.profit is not None:
-        embed.add_field(name="Profit", value=f"🪙 {trade.profit:+,}", inline=True)
-    embed.set_footer(text=f"Balance: {fmt(get_coins(user.id))} coins")
+    embed = user_embed(
+        user, title, f"## 🪙 {trade.coins_change:+,} coins\n**{fmt(trade.amount)}** × {trade.stock}",
+        discord.Color.green()
+    )
+    add_stats(embed, {
+        "Price each": f"🪙 {fmt(trade.price)}",
+        "You now own": f"🎒 {fmt(trade.owned)}",
+        "Profit": f"🪙 {trade.profit:+,}" if trade.profit is not None else None,
+        "Balance": f"🪙 {fmt(get_coins(user.id))}",
+    })
     return embed
 
 

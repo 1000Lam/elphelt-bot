@@ -59,7 +59,8 @@ def delete_data(name):
 
 def find_data(prefix):
     """{name without the prefix: data} for every name that starts with it."""
-    rows = db.execute("SELECT name, data FROM saved_data WHERE substr(name, 1, ?) = ?", (len(prefix), prefix))
+    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)  # A range uses the index, so other data isn't read
+    rows = db.execute("SELECT name, data FROM saved_data WHERE name >= ? AND name < ?", (prefix, end))
     return {row["name"][len(prefix):]: json.loads(row["data"]) for row in rows}
 
 

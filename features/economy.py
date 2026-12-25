@@ -3,7 +3,7 @@ import time
 
 import discord
 
-from core import admin_only, bot, error_embed, fmt, ranking_lines, ranking_position, user_embed
+from core import add_stats, admin_only, bot, error_embed, fmt, ranking_embed, ranking_position, user_embed
 from database import db, transaction
 
 START_COINS = 2500
@@ -27,13 +27,14 @@ def save_wallet(wallet):
         )
 
 
-def richest_wallets():
-    return db.execute("SELECT * FROM wallets ORDER BY coins DESC, user_id").fetchall()
+def richest_wallets(limit=-1):
+    """Everyone's rows, or only the first ones."""
+    return db.execute("SELECT * FROM wallets ORDER BY coins DESC, user_id LIMIT ?", (limit,)).fetchall()
 
 
-def get_balance(user_id):
-    wallet = get_wallet(user_id)
-    return wallet["coins"], wallet["dailes"]
+def coin_ranking():
+    """(user, wallet) of everyone the bot can see, richest first."""
+    return [(user, wallet) for wallet in richest_wallets() if (user := bot.get_user(wallet["user_id"]))]
 
 
 def get_coins(user_id):
@@ -112,48 +113,47 @@ async def daily(interaction: discord.Interaction):
     with transaction():
         update_balance(user_id, coins=DAILY_COINS, dailes=DAILY_DAILES)
         save_wallet({**get_wallet(user_id), "last_daily": now})
-    coins, dailes = get_balance(user_id)
+    wallet = get_wallet(user_id)
 
     embed = user_embed(
         interaction.user, "🎁 Daily reward claimed!",
-        f"Come back <t:{int(now + DAILY_COOLDOWN)}:R> for the next one.", discord.Color.green()
+        f"## 🪙 +{fmt(DAILY_COINS)} coins\n⏳ Next reward <t:{int(now + DAILY_COOLDOWN)}:R>", discord.Color.green()
     )
-    embed.add_field(name="You received", value=f"🪙 Coins: +{fmt(DAILY_COINS)}\n🎟️ Dailies: +{DAILY_DAILES}", inline=True)
-    embed.add_field(name="New balance", value=f"🪙 Coins: {fmt(coins)}\n🎟️ Dailies: {fmt(dailes)}", inline=True)
+    add_stats(embed, {
+        "Balance": f"🪙 {fmt(wallet['coins'])}",
+        "Dailies": f"🎟️ {fmt(wallet['dailes'])} (+{DAILY_DAILES})",
+    })
     await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="balance", description="Check your current balance.💰")
 async def balance(interaction: discord.Interaction):
-    coins, dailes = get_balance(interaction.user.id)
-    embed = user_embed(interaction.user, "💳 Balance", color=discord.Color.gold())
-    embed.add_field(name="🪙 Coins", value=f"**{fmt(coins)}**", inline=True)
-    embed.add_field(name="🎟️ Dailies", value=f"**{fmt(dailes)}**", inline=True)
-    tokens = get_pirate_tokens(interaction.user.id)
-    if tokens:
-        embed.add_field(name="🏴‍☠️ Pirate tokens", value=f"**{fmt(tokens)}**", inline=True)
+    user_id = interaction.user.id
+    wallet = get_wallet(user_id)
+    now = time.time()
+    next_claim = int(wallet["last_daily"] + DAILY_COOLDOWN)
+    position = ranking_position(coin_ranking(), user_id)
+    embed = user_embed(interaction.user, "💳 Balance", f"## 🪙 {fmt(wallet['coins'])} coins", discord.Color.gold())
+    add_stats(embed, {
+        "Rank": f"🏆 #{position}" if position else None,
+        "Dailies": f"🎟️ {fmt(wallet['dailes'])}",
+        "Daily reward": f"⏳ <t:{next_claim}:R>" if now < next_claim else "🎁 Ready to claim",
+        "Pirate tokens": f"🏴‍☠️ {fmt(wallet['pirate_tokens'])}" if wallet["pirate_tokens"] else None,
+        "Captain mode": f"☠️ Ends <t:{wallet['captain_until']}:R>" if wallet["captain_until"] > now else None,
+    })
     embed.set_footer(text="Earn more with /daily, /salary, /blackjack, /slots, /fishingtrip and /stocks")
     await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="leaderboard", description="View the top 10 richest users.🤑")
 async def leaderboard(interaction: discord.Interaction):
-    ranking = []
-    for wallet in richest_wallets():
-        user = bot.get_user(wallet["user_id"])
-        if user:  # Skips people who left
-            ranking.append((user, wallet["coins"], "☠️ " if wallet["captain_until"] > time.time() else ""))
+    def describe(wallet):
+        return f"{'☠️ ' if wallet['captain_until'] > time.time() else ''}🪙 {fmt(wallet['coins'])}"
 
-    embed = discord.Embed(
-        title="🏆 Richest players",
-        description=ranking_lines([(user, f"{badge}🪙 {fmt(coins)}") for user, coins, badge in ranking])
-        or "Nobody is here yet. Claim your first coins with `/daily`!",
-        color=discord.Color.gold()
-    )
-    position = ranking_position([user for user, _, _ in ranking], interaction.user.id)
-    if position:
-        embed.set_footer(text=f"You are #{position} with {fmt(ranking[position - 1][1])} coins")
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.send_message(embed=ranking_embed(
+        "🏆 Richest players", coin_ranking(), describe, interaction.user,
+        "Nobody is here yet. Claim your first coins with `/daily`!"
+    ))
 
 
 @bot.command(name="forcecoin")
@@ -171,6 +171,6 @@ async def forcecoin(ctx, *, text: str = ""):
         return
 
     print(f"{ctx.author} changed the coins of {user} by {amount}.")
-    embed = user_embed(user, "🪙 Coins changed", f"**{amount:+,}**", discord.Color.green())
-    embed.add_field(name="New balance", value=f"🪙 {fmt(get_coins(user.id))}")
+    embed = user_embed(user, "🛡️ Coins changed", f"## 🪙 {amount:+,} coins", discord.Color.green())
+    add_stats(embed, {"Balance": f"🪙 {fmt(get_coins(user.id))}"})
     await ctx.send(embed=embed)

@@ -10,8 +10,8 @@ from discord import app_commands
 from discord.ext import tasks
 
 from core import (
-    BaseView, PanelView, admin_only, bot, error_embed, find_channel_and_user, fmt, post_result, progress_bar,
-    report_error, respond, send_error, user_embed
+    BaseView, PanelView, add_stats, admin_only, bot, error_embed, find_channel_and_user, fmt, post_result, profit_look,
+    progress_text, report_error, respond, send_error, user_embed
 )
 from database import delete_data, find_data, save_data
 from features.achievements import get_or_create_role
@@ -245,27 +245,22 @@ class SlotRun:
             "background, and you can still use this command.",
             color
         )
-        embed.add_field(name="Bet", value=f"🪙 {fmt(self.bet)}", inline=True)
-        embed.add_field(name="Profit", value=f"🪙 **{self.profit:+,}**" if revealed else "...", inline=True)
-        embed.add_field(
-            name="Balance", value=f"🪙 {fmt(get_coins(self.user.id))}" if revealed else "...", inline=True
-        )
+        add_stats(embed, {
+            "Bet": f"🪙 {fmt(self.bet)}",
+            "Profit": f"🪙 **{self.profit:+,}**" if revealed else "...",
+            "Balance": f"🪙 {fmt(get_coins(self.user.id))}" if revealed else "...",
+        })
         return embed
 
     def auto_embed(self, notice=None):
         """An auto spin's summary, so far or final."""
-        icon, color = (
-            ("📈", discord.Color.green()) if self.profit > 0
-            else ("📉", discord.Color.red()) if self.profit < 0
-            else ("🪙", discord.Color.gold())
-        )
+        icon, color = profit_look(self.profit)
         lines = [notice, ""] if notice else []
         if self.finished:
             lines.append(f"**{self.finished}**")
         lines += [
             f"## {icon} {self.profit:+,} coins",
-            f"{progress_bar(self.done, self.spins)}  **{self.done * 100 // self.spins}%**  ·  "
-            f"{fmt(self.done)} / {fmt(self.spins)} spins",
+            progress_text(self.done, self.spins, "spins"),
         ]
         if not self.finished:
             end = int(time.time() + (self.spins - self.done) * SPIN_DELAY)
@@ -276,17 +271,17 @@ class SlotRun:
         embed = user_embed(
             self.user, "🎰 Auto spin results" if self.finished else "🎰 Auto spin", "\n".join(lines), color
         )
-        embed.add_field(name="Bet per spin", value=f"🪙 {fmt(self.bet)}", inline=True)
-        embed.add_field(name="Balance", value=f"🪙 {fmt(get_coins(self.user.id))}", inline=True)
-        if self.budget is not None:
-            embed.add_field(name="Budget left", value=f"🪙 {fmt(self.budget + self.profit)}", inline=True)
+        add_stats(embed, {
+            "Bet per spin": f"🪙 {fmt(self.bet)}",
+            "Balance": f"🪙 {fmt(get_coins(self.user.id))}",
+            "Budget left": f"🪙 {fmt(self.budget + self.profit)}" if self.budget is not None else None,
+        })
         if self.done:
             total_bet = self.done * self.bet
-            embed.add_field(name="Best win", value=f"🪙 {fmt(self.best_win)}", inline=True)
-            embed.add_field(
-                name="Total bet", value=f"🪙 {fmt(total_bet)}\n{(total_bet + self.profit) / total_bet:.0%} came back",
-                inline=True
-            )
+            add_stats(embed, {
+                "Best win": f"🪙 {fmt(self.best_win)}",
+                "Total bet": f"🪙 {fmt(total_bet)}\n{(total_bet + self.profit) / total_bet:.0%} came back",
+            })
             embed.add_field(name=f"Last {len(self.history)} spins", value=" ".join(self.history), inline=False)
             if self.skip_summary and not self.finished:
                 embed.add_field(name=self.skip_title, value=self.skip_summary, inline=False)
@@ -696,7 +691,7 @@ def build_captain_embed(user):
         f"{captain_perks()}\n\n{status}",
         discord.Color.green() if captain else discord.Color.gold()
     )
-    embed.add_field(name="🏴‍☠️ Your pirate tokens", value=fmt(tokens), inline=True)
+    add_stats(embed, {"Your pirate tokens": f"🏴‍☠️ {fmt(tokens)}"})
     return embed
 
 

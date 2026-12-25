@@ -45,11 +45,33 @@ def progress_bar(value, goal, length=10):
     return "▰" * filled + "▱" * (length - filled)
 
 
+def progress_text(value, goal, unit=""):
+    """Progress bar with the percent and the numbers."""
+    percent = min(value * 100 // goal, 100)
+    return f"{progress_bar(value, goal)}  **{percent}%**  ·  {fmt(value)} / {fmt(goal)} {unit}".rstrip()
+
+
+def profit_look(profit):
+    """(icon, color) for coins won or lost."""
+    if profit > 0:
+        return "📈", discord.Color.green()
+    if profit < 0:
+        return "📉", discord.Color.red()
+    return "🪙", discord.Color.gold()
+
+
 def user_embed(user, title, description=None, color=None):
     """Embed with the user's name and avatar on top."""
     embed = discord.Embed(title=title, description=description, color=color or discord.Color.blurple())
     embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
     return embed
+
+
+def add_stats(embed, stats):
+    """Add {name: value} as small boxes next to each other, skipping None."""
+    for name, value in stats.items():
+        if value is not None:
+            embed.add_field(name=name, value=value, inline=True)
 
 
 def error_embed(text):
@@ -145,18 +167,24 @@ async def post_result(channel, user, emoji, name, embed, reminder):
         return messaged
 
 
-def ranking_lines(entries):
-    """Top 10 lines with medals, from (user, text) pairs."""
+def ranking_embed(title, ranking, describe, viewer, empty):
+    """The top 10 with medals, and the viewer's place. `ranking` has (user, value) pairs, best first."""
     medals = ["🥇", "🥈", "🥉"]
-    return "\n".join(
-        f"{medals[i] if i < 3 else f'`#{i + 1}`'} **{discord.utils.escape_markdown(user.display_name)}**  ·  {text}"
-        for i, (user, text) in enumerate(entries[:10])
-    )
+    lines = [
+        f"{medals[i] if i < 3 else f'`#{i + 1}`'} **{discord.utils.escape_markdown(user.display_name)}**"
+        f"{' (you)' if user.id == viewer.id else ''}  ·  {describe(value)}"
+        for i, (user, value) in enumerate(ranking[:10])
+    ]
+    embed = discord.Embed(title=title, description="\n".join(lines) or empty, color=discord.Color.gold())
+    position = ranking_position(ranking, viewer.id)
+    if position and position > 10:
+        embed.set_footer(text=f"You are #{position}  ·  {describe(ranking[position - 1][1])}")
+    return embed
 
 
-def ranking_position(users, user_id):
+def ranking_position(ranking, user_id):
     """Their place in a ranking, starting at 1, or None."""
-    return next((i for i, user in enumerate(users, start=1) if user.id == user_id), None)
+    return next((i for i, (user, _) in enumerate(ranking, start=1) if user.id == user_id), None)
 
 
 def allowed_voice_channels():
